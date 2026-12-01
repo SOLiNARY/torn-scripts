@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Armoury Loan Button
 // @namespace    https://github.com/SOLiNARY
-// @version      0.7.1
+// @version      0.7.2
 // @description  Caches loanable faction armoury items and adds a "Loan" chip to every organized crime role that needs one, loaning the item to whoever holds that role. Your own role loans in one click, any other role confirms first. Give it a limited API key and it reads the armoury straight from Torn, so weapon and armour counts stay right without opening the armoury tab. After an update, a "What's new" popup lists what changed.
 // @author       Ramin Quluzade, Silmaril [2665762]
 // @license      MIT License
@@ -25,7 +25,7 @@
     // shows one panel, not eight. The DOM is the channel because userscript sandboxes cannot see
     // each other's globals, and it needs no grants beyond what each script already asks for.
 
-    const SCRIPT_VERSION = "0.7.1";  // keep in sync with @version above
+    const SCRIPT_VERSION = "0.7.2";  // keep in sync with @version above
     const WHATS_NEW_NAME = "Armoury Loan Button";
     const WHATS_NEW_KEY = "silmaril-armoury-loan-button-last-seen-version";
     // Newest release first. Every release above the version last seen is shown at once, so
@@ -33,6 +33,14 @@
     // `silent: true` is left out of that and never opens the popup by itself; it is listed
     // only when the popup is opened from the menu. Leaving the flag off means false.
     const CHANGELOG = [
+        {
+            version: "0.7.2",
+            date: "2026-12-01",
+            silent: true,
+            changes: [
+                'On Torn PDA, the armoury is read with the API key you gave Torn PDA, so you no longer have to type one on every page.'
+            ]
+        },
         {
             version: "0.7.1",
             date: "2026-11-27",
@@ -981,8 +989,12 @@
         }
     }
 
+    // Torn PDA puts the player's own key in place of this placeholder before it runs the script.
+    // PDA has no private storage, so a typed key lasts only for one page; PDA's own key needs
+    // neither asking for nor storing.
+    const pdaApiKey = '###PDA-APIKEY###';
     // GMforPDA implements the value functions with Torn's page storage.
-    const isPda = typeof PDA_httpGet === 'function' ||
+    const isPda = validApiKey(pdaApiKey) || typeof PDA_httpGet === 'function' ||
         (typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler));
     const privateKeyStorage = !isPda && typeof GM_getValue === 'function' && typeof GM_setValue === 'function' &&
         typeof GM_deleteValue === 'function';
@@ -994,7 +1006,12 @@
     let apiRetryAt = 0;
 
     function hasApiKey() {
-        return typeof apiKey === 'string' && apiKey.length === API_KEY_LENGTH;
+        return validApiKey(apiKey);
+    }
+
+    // Outside PDA the placeholder stays as written, and it is 16 characters long too.
+    function validApiKey(value) {
+        return typeof value === 'string' && value.length === API_KEY_LENGTH && !value.includes('PDA-APIKEY');
     }
 
     function loadApiKey() {
@@ -1007,7 +1024,8 @@
             }
         } catch (e) { /* The key can still be used in this tab. */ }
         try { localStorage.removeItem(API_KEY_KEY); } catch (e) { /* Storage may be blocked. */ }
-        return key;
+        if (validApiKey(key)) return key;
+        return validApiKey(pdaApiKey) ? pdaApiKey : null;
     }
 
     function promptForApiKey() {
@@ -1026,7 +1044,7 @@
             return false;
         }
         if (keyIsSet && trimmed === '') return false;
-        if (trimmed.length !== API_KEY_LENGTH) {
+        if (!validApiKey(trimmed)) {
             console.error(`${LOG_PREFIX} That is not a Torn API key.`);
             apiNote = 'That key is not 16 characters long.';
             return false;
@@ -1096,7 +1114,12 @@
         const payload = await response.json();
         if (requestedKey !== apiKey) throw new Error('The API key changed during the read.');
         const failure = apiError(payload);
-        if (failure) throw new Error(failure);
+        if (failure) {
+            // PDA's own key may be too weak for the faction armoury. Setting it aside for this
+            // page turns the chips back to "Add API key", so a stronger one can still be typed.
+            if (payload.error.code === 16 && requestedKey === pdaApiKey) apiKey = null;
+            throw new Error(failure);
+        }
         if (!response.ok) throw new Error('The Torn API returned HTTP ' + response.status + '.');
         return payload;
     }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crimes Rewards Value
 // @namespace    https://github.com/SOLiNARY
-// @version      0.6.7
+// @version      0.6.8
 // @description  Shows the market value of all crime rewards. After an update, a "What's new" popup lists what changed.
 // @author       Ramin Quluzade, Silmaril [2665762]
 // @license      MIT License
@@ -25,7 +25,7 @@
     // shows one panel, not eight. The DOM is the channel because userscript sandboxes cannot see
     // each other's globals, and it needs no grants beyond what each script already asks for.
 
-    const SCRIPT_VERSION = "0.6.7";  // keep in sync with @version above
+    const SCRIPT_VERSION = "0.6.8";  // keep in sync with @version above
     const WHATS_NEW_NAME = "Crimes Rewards Value";
     const WHATS_NEW_KEY = "silmaril-rewards-value-last-seen-version";
     // Newest release first. Every release above the version last seen is shown at once, so
@@ -33,6 +33,14 @@
     // `silent: true` is left out of that and never opens the popup by itself; it is listed
     // only when the popup is opened from the menu. Leaving the flag off means false.
     const CHANGELOG = [
+        {
+            version: "0.6.8",
+            date: "2026-12-01",
+            silent: true,
+            changes: [
+                "On Torn PDA, item prices use the API key you gave Torn PDA, so the script no longer asks for one."
+            ]
+        },
         {
             version: "0.6.7",
             date: "2026-11-27",
@@ -247,8 +255,12 @@
     const keyName = 'silmaril-crimes-rewards-value-apikey';
     const priceDateKey = 'silmaril-crimes-rewards-value-last-updated-date';
     const storeName = 'itemMarketValuesStore';
+    // Torn PDA puts the player's own key in place of this placeholder before it runs the script.
+    // PDA has no private storage, so a typed key would last only for one page and the player
+    // would be asked again every day; PDA's key needs no asking and no storing.
+    const pdaApiKey = '###PDA-APIKEY###';
     // GMforPDA's GM value methods write to Torn's page storage.
-    const isPda = typeof PDA_httpGet === 'function' ||
+    const isPda = validApiKey(pdaApiKey) || typeof PDA_httpGet === 'function' ||
         (typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler));
     const privateStorage = !isPda && typeof GM_getValue === 'function' &&
         typeof GM_setValue === 'function' && typeof GM_deleteValue === 'function';
@@ -479,7 +491,7 @@ span#silmaril-crimes-rewards-value-total {
         try {
             const raw = localStorage.getItem(keyName);
             const value = raw?.startsWith('GMV2_') ? JSON.parse(raw.slice(5)) : raw;
-            if (typeof value === 'string' && value.length === 16) legacy = value;
+            if (validApiKey(value)) legacy = value;
         } catch {}
         let key = legacy;
         if (privateStorage) {
@@ -492,7 +504,13 @@ span#silmaril-crimes-rewards-value-total {
             }
         }
         try { localStorage.removeItem(keyName); } catch {}
-        return typeof key === 'string' && key.length === 16 ? key : null;
+        if (validApiKey(key)) return key;
+        return validApiKey(pdaApiKey) ? pdaApiKey : null;
+    }
+
+    // Outside PDA the placeholder stays as written, and it is 16 characters long too.
+    function validApiKey(value) {
+        return typeof value === 'string' && value.length === 16 && !value.includes('PDA-APIKEY');
     }
 
     function saveApiKey(key) {
@@ -513,7 +531,7 @@ span#silmaril-crimes-rewards-value-total {
             (privateStorage ? '' : ' This key is kept only until the page closes.') +
             (apiKey ? ' Leave blank to keep the current key or type CLEAR to remove it.' : ''), '')?.trim();
         if (value === 'CLEAR') saveApiKey(null);
-        else if (value?.length === 16) saveApiKey(value);
+        else if (validApiKey(value)) saveApiKey(value);
     }
 
     async function refreshPrices(ask = true) {
