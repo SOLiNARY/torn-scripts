@@ -669,6 +669,18 @@
     display: flex;
 }
 
+.silmaril-panel .silmaril-link {
+    color: #74c0fc;
+    font-size: 11px;
+    font-weight: bold;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.silmaril-panel .silmaril-link:hover {
+    text-decoration: underline;
+}
+
 .silmaril-panel .silmaril-r.silmaril-ok .silmaril-ra {
     color: #8bb08f;
 }
@@ -758,6 +770,11 @@
 
     .silmaril-panel .silmaril-r {
         padding: 8px 10px;
+    }
+
+    .silmaril-panel .silmaril-link {
+        padding: 8px 0;
+        font-size: 12px;
     }
 }
 
@@ -1359,7 +1376,7 @@
         // An item Torn counts but will not name is one the armoury page has to be opened
         // on once; reading it again over the API would return the same nameless count.
         if (state?.entry != null) {
-            openArmoury();
+            openArmourySection(categoryOf(state.itemId));
             return;
         }
         if (!hasApiKey() && !promptForApiKey()) {
@@ -2035,7 +2052,11 @@
         // never those of a stacked item, so until the armoury page has been opened on one
         // there is a number here and no way to act on it.
         if ((entry.armoryIds?.length ?? 0) === 0) {
-            return { kind: 'cold', itemId: itemId, entry: entry, hint: free + ' free · open armoury' };
+            const category = categoryOf(itemId);
+            return {
+                kind: 'cold', itemId: itemId, entry: entry,
+                hint: free + ' free · open ' + (category != null ? sectionLabel(category) : 'armoury')
+            };
         }
         return { kind: 'ready', itemId: itemId, entry: entry, free: free };
     }
@@ -2073,7 +2094,9 @@
                     sub: state.hint ?? 'Not seen yet',
                     title: state.entry != null
                         ? 'Torn counts ' + name + ' over the API but never names a copy to ' +
-                            'loan. Click to open the armoury, and this can loan it from then on.'
+                            'loan. Click to open ' + (categoryOf(state.itemId) != null
+                                ? 'the ' + sectionLabel(categoryOf(state.itemId)) + ' section of the armoury'
+                                : 'the armoury') + ', and this can loan it from then on.'
                         : armouryHintTitle()
                 };
             case 'fail':
@@ -2173,6 +2196,41 @@
         openFactionTab('armoury');
     }
 
+    // The armoury page names its sections as the API names its categories, except that
+    // the page spells armour the British way.
+    const SECTION_NAMES = { armor: 'armour' };
+
+    function sectionName(category) {
+        return SECTION_NAMES[category] ?? category;
+    }
+
+    function sectionLabel(category) {
+        const name = sectionName(category);
+        return name.charAt(0).toUpperCase() + name.slice(1);
+    }
+
+    function sectionAddress(category) {
+        return '#/tab=armoury&start=0&sub=' + sectionName(category);
+    }
+
+    // Opens one section of the armoury: Torn's own link to it where the armoury is
+    // already drawn, its address where it is not. Either way Torn loads the section
+    // itself, as if the player had clicked it.
+    function openArmourySection(category) {
+        if (typeof category !== 'string' || category === '') {
+            openArmoury();
+            return;
+        }
+        const pattern = new RegExp('[#&/?]sub=' + sectionName(category) + '(?:&|$)', 'i');
+        const link = Array.from(document.querySelectorAll('#faction-armoury a[href*="sub="]'))
+            .find(function (a) { return a.closest('.silmaril-panel') == null && pattern.test(a.getAttribute('href') ?? ''); });
+        if (link != null) {
+            link.click();
+            return;
+        }
+        location.hash = sectionAddress(category);
+    }
+
     function applyChip(slot, state, isMine) {
         const existing = slot.wrapper.querySelector('.silmaril-chip-wrap');
         if (state == null) {
@@ -2202,6 +2260,7 @@
             event.preventDefault();
             event.stopPropagation();
             if (state.kind === 'cold') {
+                if (state.entry != null) focusRoles([slot.ocKey]);
                 refreshArmoury(state);
                 return;
             }
@@ -2357,12 +2416,6 @@
         return rows.filter(function (row) { return row.first; }).concat(rows.filter(function (row) { return !row.first; }));
     }
 
-    function categoryLabel(itemId) {
-        const category = categoryOf(itemId);
-        if (typeof category !== 'string' || category === '') return 'its section';
-        return category.charAt(0).toUpperCase() + category.slice(1);
-    }
-
     function minutesAgo(at) {
         const minutes = Math.round((Date.now() - at) / 60000);
         if (minutes < 60) return minutes + ' min ago';
@@ -2454,7 +2507,23 @@
         } else if (state.entry != null) {
             // Counted over the API, with no copy named: Torn only names a stacked item's
             // copies on the armoury page itself, once its section has been opened.
-            addText(action, freeCount(state.entry) + ' free · open ' + categoryLabel(state.itemId));
+            addText(action, freeCount(state.entry) + ' free');
+            const category = categoryOf(state.itemId);
+            if (category != null) {
+                const link = document.createElement('a');
+                link.className = 'silmaril-link';
+                link.href = sectionAddress(category);
+                link.textContent = 'Open ' + sectionLabel(category);
+                link.title = 'Open the ' + sectionLabel(category) + ' section. The Loan button appears here once it has loaded.';
+                link.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openArmourySection(category);
+                });
+                action.appendChild(link);
+            } else {
+                addText(action, 'open its section');
+            }
         } else if (apiSyncing) {
             addIcon(action, ICON_SPIN);
             addText(action, 'Reading armoury');
