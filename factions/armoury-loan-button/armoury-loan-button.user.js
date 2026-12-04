@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Torn Armoury Loan Button
 // @namespace    https://github.com/SOLiNARY
-// @version      0.7.2
-// @description  Caches loanable faction armoury items and adds a "Loan" chip to every organized crime role that needs one, loaning the item to whoever holds that role. Your own role loans in one click, any other role confirms first. Give it a limited API key and it reads the armoury straight from Torn, so weapon and armour counts stay right without opening the armoury tab. After an update, a "What's new" popup lists what changed.
+// @version      0.8.0
+// @description  Adds a chip to every organized crime role that needs an armoury item, showing the item, how many are free and whether the member already has one. The faction armoury tab then lists every role still missing its item with a Loan button on each, so one press loans the right item to the right member. Give it a limited API key and it reads the armoury and the crimes straight from Torn, so counts stay right without opening each armoury section. After an update, a "What's new" popup lists what changed.
 // @author       Ramin Quluzade, Silmaril [2665762]
 // @license      MIT License
 // @match        https://www.torn.com/factions.php*
@@ -25,7 +25,7 @@
     // shows one panel, not eight. The DOM is the channel because userscript sandboxes cannot see
     // each other's globals, and it needs no grants beyond what each script already asks for.
 
-    const SCRIPT_VERSION = "0.7.2";  // keep in sync with @version above
+    const SCRIPT_VERSION = "0.8.0";  // keep in sync with @version above
     const WHATS_NEW_NAME = "Armoury Loan Button";
     const WHATS_NEW_KEY = "silmaril-armoury-loan-button-last-seen-version";
     // Newest release first. Every release above the version last seen is shown at once, so
@@ -33,6 +33,14 @@
     // `silent: true` is left out of that and never opens the popup by itself; it is listed
     // only when the popup is opened from the menu. Leaving the flag off means false.
     const CHANGELOG = [
+        {
+            version: "0.8.0",
+            date: "2026-12-04",
+            changes: [
+            'Loans are now sent from the armoury tab only, as Torn&rsquo;s script rules require, and clicking a chip on the crimes tab takes you there.',
+            'The armoury tab lists every crime role still missing its item, with a Loan button that loans one item per press.'
+            ]
+        },
         {
             version: "0.7.2",
             date: "2026-12-01",
@@ -324,6 +332,9 @@
     const ITEM_CATS_KEY = 'silmaril-armoury-loan-cats';
     const API_KEY_KEY = 'silmaril-armoury-loan-apikey';
     const API_SYNC_KEY = 'silmaril-armoury-loan-api-sync';
+    // Who holds which role and what it needs, written by the crimes tab for the armoury
+    // tab to loan from.
+    const CREW_KEY = 'silmaril-armoury-loan-crew';
     const API_URL = 'https://api.torn.com/v2/faction/inventory';
     const CRIMES_URL = 'https://api.torn.com/v2/faction/crimes';
     // How often the crimes page is re-read while it is open. Roles get filled and people
@@ -333,6 +344,7 @@
     // A read that told us nothing new is not worth repeating at the same rate. It happens
     // when a crime is one Torn does not list as available, or a role this cannot match.
     const CRIMES_IDLE_MS = 10 * 60 * 1000;
+    const CRIMES_PAGE_SIZE = 100;
     const API_KEY_LENGTH = 16;
     // Torn serves one category per call and will not say which one an item lives in, so
     // an item nothing has seen yet can only be found by sweeping. The order is the one
@@ -438,11 +450,6 @@
    only chip that loans without asking first. */
 .silmaril-chip.silmaril-mine {
     border-color: #5c86a8;
-}
-
-.silmaril-chip.silmaril-busy {
-    opacity: .55;
-    pointer-events: none;
 }
 
 /* Already has one: flat, unraised, not a button. */
@@ -559,167 +566,139 @@
     background: rgba(255, 255, 255, .05);
 }
 
-/* The confirmation. Anchored to the body rather than the slot, because Torn re-renders
-   the crimes list roughly every second and would otherwise take the popover with it. */
-.silmaril-pop {
-    position: fixed;
-    z-index: 2147482000;
-    width: 224px;
-    border: 1px solid #000;
-    border-radius: 4px;
-    background: #131313;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, .7);
+/* The list on the armoury tab: every role still missing its item, one Loan button
+   each. It sits at the top of the armoury tab, so it is gone with the tab. */
+.silmaril-panel {
+    margin: 0 0 10px;
+    box-sizing: border-box;
+    border: 1px solid #1a1a1a;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, .22);
     font-family: Arial, Helvetica, sans-serif;
     color: #e8e8e8;
 }
 
-.silmaril-pop .silmaril-cq,
-.silmaril-modal .silmaril-cq {
-    padding: 9px 11px 8px;
+.silmaril-panel .silmaril-ph {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-bottom: 1px solid #262626;
+}
+
+.silmaril-panel .silmaril-pt {
+    flex: 1;
+    min-width: 0;
     font-size: 12px;
     font-weight: bold;
     color: #f2f2f2;
 }
 
-.silmaril-pop .silmaril-ci {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 11px 9px;
-}
-
-.silmaril-pop .silmaril-ci .silmaril-it {
-    font-size: 11px;
-    color: #d8d8d8;
-}
-
-.silmaril-pop .silmaril-ci .silmaril-fr {
-    margin-left: auto;
+.silmaril-panel .silmaril-ps {
+    margin-left: 6px;
     font-size: 10px;
+    font-weight: normal;
     color: #8f8f8f;
 }
 
-.silmaril-pop .silmaril-cn,
-.silmaril-modal .silmaril-cn {
-    padding: 0 11px 10px;
-    font-size: 10px;
-    line-height: 1.5;
-    color: #8f8f8f;
-}
-
-.silmaril-pop .silmaril-ca,
-.silmaril-modal .silmaril-ca {
-    display: flex;
-    gap: 7px;
-    justify-content: flex-end;
-    padding: 8px 11px;
-    border-top: 1px solid #262626;
-}
-
-.silmaril-pop .silmaril-btn,
-.silmaril-modal .silmaril-btn {
-    height: 22px;
-    padding: 0 11px;
-}
-
-.silmaril-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 2147482000;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 40px 12px;
-    box-sizing: border-box;
-    overflow: auto;
-    background: rgba(0, 0, 0, .6);
-}
-
-.silmaril-modal {
-    width: 100%;
-    max-width: 340px;
-    border: 1px solid #000;
-    border-radius: 4px;
-    background: #131313;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, .7);
-    font-family: Arial, Helvetica, sans-serif;
-    color: #e8e8e8;
-}
-
-.silmaril-modal .silmaril-rows {
-    display: flex;
-    flex-direction: column;
-    padding: 0 11px 8px;
-}
-
-.silmaril-modal .silmaril-r {
+.silmaril-panel .silmaril-r {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 0;
+    padding: 6px 10px;
     border-top: 1px solid #232323;
-    cursor: pointer;
 }
 
-.silmaril-modal .silmaril-r:first-child {
+.silmaril-panel .silmaril-r:first-child {
     border-top: none;
 }
 
-.silmaril-modal .silmaril-r input {
-    width: 14px;
-    height: 14px;
-    margin: 0;
-    flex-shrink: 0;
-    accent-color: #2b6b31;
+/* The role the player came here for. */
+.silmaril-panel .silmaril-r.silmaril-next {
+    background: rgba(92, 134, 168, .14);
+    box-shadow: inset 2px 0 0 #5c86a8;
 }
 
-.silmaril-modal .silmaril-r .silmaril-it {
+.silmaril-panel .silmaril-rt {
     flex: 1;
     min-width: 0;
-    font-size: 11px;
-    color: #d8d8d8;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.silmaril-panel .silmaril-it,
+.silmaril-panel .silmaril-rc,
+.silmaril-panel .silmaril-re {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.silmaril-modal .silmaril-r .silmaril-to {
-    flex-shrink: 0;
+.silmaril-panel .silmaril-it {
     font-size: 11px;
+    font-weight: bold;
+    color: #d8d8d8;
+}
+
+.silmaril-panel .silmaril-rc {
+    font-size: 10px;
+    color: #8f8f8f;
+}
+
+.silmaril-panel .silmaril-to {
     color: #9ec9ee;
 }
 
-.silmaril-modal .silmaril-r .silmaril-you {
-    color: #8f8f8f;
-}
-
-/* The row the next press loans, and how each one went. */
-.silmaril-modal .silmaril-r.silmaril-next .silmaril-it {
-    color: #fff;
-    font-weight: bold;
-}
-
-.silmaril-modal .silmaril-r .silmaril-rm {
-    display: flex;
-    width: 16px;
-    height: 16px;
-    flex-shrink: 0;
-    color: #8f8f8f;
-}
-
-.silmaril-modal .silmaril-r.silmaril-ok .silmaril-rm {
-    color: #8bb08f;
-}
-
-.silmaril-modal .silmaril-r.silmaril-fail .silmaril-rm {
+.silmaril-panel .silmaril-re {
+    font-size: 10px;
     color: #e0806f;
 }
 
-.silmaril-modal .silmaril-foot {
-    padding: 0 11px 10px;
+.silmaril-panel .silmaril-ra {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 7px;
+    font-size: 10px;
+    color: #8f8f8f;
+}
+
+.silmaril-panel .silmaril-ra .silmaril-chip-ico {
+    display: flex;
+}
+
+.silmaril-panel .silmaril-link {
+    color: #74c0fc;
+    font-size: 11px;
+    font-weight: bold;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.silmaril-panel .silmaril-link:hover {
+    text-decoration: underline;
+}
+
+.silmaril-panel .silmaril-r.silmaril-ok .silmaril-ra {
+    color: #8bb08f;
+}
+
+.silmaril-panel .silmaril-r.silmaril-fail .silmaril-ra {
+    color: #e0806f;
+}
+
+.silmaril-panel .silmaril-pf {
+    padding: 6px 10px 8px;
+    border-top: 1px solid #262626;
     font-size: 10px;
     line-height: 1.5;
     color: #8f8f8f;
+}
+
+.silmaril-panel .silmaril-notice {
+    margin: 8px 10px;
 }
 
 /* One line for the whole page when Torn says these loans are not ours to give. */
@@ -784,10 +763,18 @@
         height: 30px;
     }
 
-    .silmaril-pop .silmaril-btn,
-    .silmaril-modal .silmaril-btn {
-        flex: 1;
-        height: 44px;
+    .silmaril-panel .silmaril-btn {
+        height: 30px;
+        padding: 0 12px;
+    }
+
+    .silmaril-panel .silmaril-r {
+        padding: 8px 10px;
+    }
+
+    .silmaril-panel .silmaril-link {
+        padding: 8px 0;
+        font-size: 12px;
     }
 }
 
@@ -1389,7 +1376,7 @@
         // An item Torn counts but will not name is one the armoury page has to be opened
         // on once; reading it again over the API would return the same nameless count.
         if (state?.entry != null) {
-            openArmoury();
+            openArmourySection(categoryOf(state.itemId));
             return;
         }
         if (!hasApiKey() && !promptForApiKey()) {
@@ -1443,13 +1430,18 @@
 
     // --- organized crimes page -------------------------------------------------
 
-    // Every occupied role whose job needs an item carries a chip, and that chip loans
-    // the item to whoever is standing in the role. Torn already prints the member's
-    // name and links their profile inside the slot, so the recipient never has to be
-    // typed or picked. Your own role loans on one click; every other role confirms
-    // first, because that click spends faction property on somebody else's behalf.
+    // Every occupied role whose job needs an item carries a chip saying which item, how
+    // many are free and whether the member already has one. Torn already prints the
+    // member's name and links their profile inside the slot, so the crimes tab is where
+    // the script learns who should get what; it writes that down for the armoury tab,
+    // which is the only place a loan is sent from (see "the armoury tab" below).
 
     const HELD_KEY = 'silmaril-armoury-loan-held';
+    // A role the crimes tab has not shown for this long has probably moved on, and is
+    // left off the armoury list rather than offered on stale information.
+    const CREW_TTL_MS = 24 * 60 * 60 * 1000;
+    // How long a chip click keeps its role at the top of the armoury list.
+    const FOCUS_TTL_MS = 10 * 60 * 1000;
     // A locally recorded loan only has to survive until the armoury is next scanned,
     // which is where the authoritative list of who is holding what comes from.
     const HELD_TTL_MS = 12 * 60 * 60 * 1000;
@@ -1633,6 +1625,8 @@
         return {
             wrapper: wrapper,
             crime: crime,
+            ocId: ocId,
+            scenario: scenario,
             role: role,
             occupant: (id != null && name !== '') ? { id: id, name: name } : null,
             ocKey: ocId + '::' + role,
@@ -1684,7 +1678,7 @@
         // to can be read off the DOM with certainty.
         const imgs = document.querySelectorAll('img[src*="images/items/"], img[srcset*="images/items/"]');
         for (const img of imgs) {
-            if (img.closest('.img-wrap[data-armoryid], .silmaril-chip, .silmaril-pop, .silmaril-modal, ' +
+            if (img.closest('.img-wrap[data-armoryid], .silmaril-chip, .silmaril-panel, ' +
                 '#chatRoot, [class^="chat-box"]')) continue;
             const block = findItemBlock(img);
             if (block == null) continue;
@@ -1860,7 +1854,7 @@
         return CRIMES_URL + '?' + new URLSearchParams({
             // Recruiting and planning together: the only crimes a loan can still help.
             cat: 'available',
-            limit: '100',
+            limit: String(CRIMES_PAGE_SIZE),
             comment: 'ArmouryLoanButton'
         }).toString();
     }
@@ -1945,6 +1939,9 @@
             const payload = await fetchApiPayload(crimesUrl());
             const crimes = Array.isArray(payload?.crimes) ? payload.crimes : [];
             const changed = ingestApiCrimes(crimes);
+            // A full page lists every crime still recruiting or planning, so a crime
+            // missing from it has started or finished.
+            if (pruneCrew(crimes, crimes.length < CRIMES_PAGE_SIZE)) scheduleScan();
             crimesNextAt = Date.now() + (awaitingBefore && !changed ? CRIMES_IDLE_MS : CRIMES_TTL_MS);
             console.log(`${LOG_PREFIX} Crimes read from the API:`, crimes.length,
                 'crime(s),', changed ? 'roles learned' : 'nothing new');
@@ -2055,7 +2052,11 @@
         // never those of a stacked item, so until the armoury page has been opened on one
         // there is a number here and no way to act on it.
         if ((entry.armoryIds?.length ?? 0) === 0) {
-            return { kind: 'cold', itemId: itemId, entry: entry, hint: free + ' free · open armoury' };
+            const category = categoryOf(itemId);
+            return {
+                kind: 'cold', itemId: itemId, entry: entry,
+                hint: free + ' free · open ' + (category != null ? sectionLabel(category) : 'armoury')
+            };
         }
         return { kind: 'ready', itemId: itemId, entry: entry, free: free };
     }
@@ -2071,8 +2072,8 @@
                 return {
                     label: 'Loan',
                     sub: name + ' · ' + state.free + ' free',
-                    title: name + ' — ' + state.free + ' free in the armoury. Loans to ' +
-                        (isMine ? 'you' : slot.occupant.name) + '.'
+                    title: name + ' — ' + state.free + ' free in the armoury. Click to loan it to ' +
+                        (isMine ? 'yourself' : slot.occupant.name) + ' on the armoury tab.'
                 };
             case 'out':
                 return {
@@ -2093,7 +2094,9 @@
                     sub: state.hint ?? 'Not seen yet',
                     title: state.entry != null
                         ? 'Torn counts ' + name + ' over the API but never names a copy to ' +
-                            'loan. Click to open the armoury, and this can loan it from then on.'
+                            'loan. Click to open ' + (categoryOf(state.itemId) != null
+                                ? 'the ' + sectionLabel(categoryOf(state.itemId)) + ' section of the armoury'
+                                : 'the armoury') + ', and this can loan it from then on.'
                         : armouryHintTitle()
                 };
             case 'fail':
@@ -2178,13 +2181,54 @@
         return chip;
     }
 
-    function openArmoury() {
-        const tab = document.querySelector('a[href="#faction-armoury"]');
+    // The same as clicking the tab itself: Torn's own link where there is one, its own
+    // address for the tab where there is not.
+    function openFactionTab(name) {
+        const tab = document.querySelector('a[href="#faction-' + name + '"]');
         if (tab != null) {
             tab.click();
             return;
         }
-        location.hash = '#faction-armoury';
+        location.hash = '#/tab=' + name;
+    }
+
+    function openArmoury() {
+        openFactionTab('armoury');
+    }
+
+    // The armoury page names its sections as the API names its categories, except that
+    // the page spells armour the British way.
+    const SECTION_NAMES = { armor: 'armour' };
+
+    function sectionName(category) {
+        return SECTION_NAMES[category] ?? category;
+    }
+
+    function sectionLabel(category) {
+        const name = sectionName(category);
+        return name.charAt(0).toUpperCase() + name.slice(1);
+    }
+
+    function sectionAddress(category) {
+        return '#/tab=armoury&start=0&sub=' + sectionName(category);
+    }
+
+    // Opens one section of the armoury: Torn's own link to it where the armoury is
+    // already drawn, its address where it is not. Either way Torn loads the section
+    // itself, as if the player had clicked it.
+    function openArmourySection(category) {
+        if (typeof category !== 'string' || category === '') {
+            openArmoury();
+            return;
+        }
+        const pattern = new RegExp('[#&/?]sub=' + sectionName(category) + '(?:&|$)', 'i');
+        const link = Array.from(document.querySelectorAll('#faction-armoury a[href*="sub="]'))
+            .find(function (a) { return a.closest('.silmaril-panel') == null && pattern.test(a.getAttribute('href') ?? ''); });
+        if (link != null) {
+            link.click();
+            return;
+        }
+        location.hash = sectionAddress(category);
     }
 
     function applyChip(slot, state, isMine) {
@@ -2193,9 +2237,6 @@
             existing?.remove();
             return;
         }
-        // A loan in flight owns its chip until the request comes back.
-        if (existing != null && existing.dataset.silmarilBusy === '1') return;
-
         const signature = [
             state.kind, state.itemId, state.free ?? '', state.message ?? '', state.hint ?? '',
             slot.occupant.id, isMine ? 'mine' : 'theirs'
@@ -2219,275 +2260,397 @@
             event.preventDefault();
             event.stopPropagation();
             if (state.kind === 'cold') {
+                if (state.entry != null) focusRoles([slot.ocKey]);
                 refreshArmoury(state);
                 return;
             }
-            // Retrying clears the old verdict and takes the normal route again, which
-            // means another player's retry still confirms.
+            // The loan itself is an armoury action, and Torn's script rules keep it on the
+            // armoury tab. The chip takes the player there, where this role is put first.
             if (state.kind === 'fail') slotFailures.delete(slot.ocKey);
-            if (isMine && getUser()?.id === slot.occupant.id) {
-                startLoan(slot, state.itemId, wrap);
-                return;
-            }
-            openConfirm(chip, slot, state);
+            focusRoles([slot.ocKey]);
+            openArmoury();
         });
         wrap.appendChild(chip);
     }
 
-    function setChipBusy(wrap) {
-        wrap.dataset.silmarilBusy = '1';
-        const chip = wrap.querySelector('.silmaril-chip');
-        if (chip == null) return;
-        chip.className = 'silmaril-chip silmaril-busy';
-        chip.disabled = true;
-        chip.textContent = '';
+    // --- the armoury tab -----------------------------------------------------------
+    // Torn's script rules let a script send a non-API request only from the page that
+    // would send it itself, and every faction tab counts as a page of its own. A loan is
+    // an armoury action, so the armoury tab is the only place one is sent from. The
+    // crimes tab says what each role needs and brings the player here; this list loans
+    // one item per press, with the same request Torn's own Loan button sends from here.
+
+    // Written by the crimes tab, which is the only place that names everybody in a role.
+    function getCrew() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(CREW_KEY));
+            if (!Array.isArray(parsed)) return [];
+            return parsed.filter(function (role) {
+                return role != null && typeof role.ocKey === 'string' && role.itemId != null &&
+                    role.occupant?.id != null && Date.now() - (role.seen ?? 0) < CREW_TTL_MS;
+            });
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function saveCrew(roles) {
+        try {
+            localStorage.setItem(CREW_KEY, JSON.stringify(roles));
+        } catch (e) { /* ignore quota errors */ }
+    }
+
+    function crewSignature(roles) {
+        return JSON.stringify(roles.map(function (role) {
+            return [role.ocKey, role.occupant.id, role.occupant.name, role.itemId, role.scenario, role.role];
+        }));
+    }
+
+    let lastCrewWrite = 0;
+
+    // The crimes on screen replace whatever was known about them, in the order the page
+    // shows them. Crimes on another crimes sub-tab are kept until they age out, so
+    // switching between Recruiting and Planning does not forget either.
+    function recordCrew(ocIds, roles) {
+        const now = Date.now();
+        const previous = getCrew();
+        const next = previous.filter(function (role) { return !ocIds.has(role.ocId); })
+            .concat(roles.map(function (role) { return Object.assign({}, role, { seen: now }); }));
+        // The crimes list redraws every second. Nothing new is written more often than
+        // once a minute, which is enough to keep roles still on screen from ageing out.
+        if (crewSignature(next) === crewSignature(previous) && now - lastCrewWrite < 60 * 1000) return;
+        lastCrewWrite = now;
+        saveCrew(next);
+    }
+
+    function findCrewRole(ocKey) {
+        return getCrew().find(function (role) { return role.ocKey === ocKey; }) ?? null;
+    }
+
+    // The API says who holds each role but not what they are called, so all it can do
+    // here is take roles off: a crime that is no longer recruiting or planning, or a role
+    // that changed hands since the crimes tab last showed it.
+    function pruneCrew(crimes, complete) {
+        const byId = new Map();
+        for (const crime of crimes) {
+            if (crime?.id != null) byId.set(String(crime.id), crime);
+        }
+        const crew = getCrew();
+        const next = crew.filter(function (role) {
+            const crime = byId.get(String(role.ocId));
+            if (crime == null) return !complete;
+            const slots = Array.isArray(crime.slots) ? crime.slots : [];
+            const counts = countPositions(slots);
+            const slot = slots.find(function (candidate) {
+                return slotRoleNames(candidate, counts).includes(role.role);
+            });
+            // A role name this cannot match proves nothing either way.
+            if (slot == null) return true;
+            return slot.user?.id != null && String(slot.user.id) === role.occupant.id;
+        });
+        if (next.length === crew.length) return false;
+        saveCrew(next);
+        return true;
+    }
+
+    // The roles a chip click on the crimes tab sent the player here for.
+    let focus = null;
+
+    function focusRoles(ocKeys) {
+        focus = { keys: new Set(ocKeys), at: Date.now(), scrolled: false };
+    }
+
+    function focused(ocKey) {
+        return focus != null && Date.now() - focus.at < FOCUS_TTL_MS && focus.keys.has(ocKey);
+    }
+
+    function isShown(el) {
+        return el != null && el.getClientRects().length > 0;
+    }
+
+    // Torn names the open faction tab in the address, as #/tab=armoury. Where it does
+    // not, whichever of the two tabs is on screen decides.
+    function armouryTabIsActive() {
+        const named = location.hash.match(/tab=([a-z]+)/i)?.[1]?.toLowerCase();
+        if (named != null) return named === 'armoury' || named === 'armory';
+        return isShown(document.getElementById('faction-armoury')) &&
+            !isShown(document.getElementById('faction-crimes'));
+    }
+
+    // At the top of the armoury tab, so it leaves with the tab. Where that container
+    // cannot be found, right above the armoury's own item list.
+    function placePanel(panel) {
+        const tab = document.getElementById('faction-armoury');
+        if (isShown(tab)) {
+            if (panel.parentElement !== tab || tab.firstElementChild !== panel) tab.insertBefore(panel, tab.firstChild);
+            return true;
+        }
+        const list = document.querySelector('li .img-wrap[data-armoryid]')?.closest('ul');
+        if (list?.parentElement == null) return false;
+        if (panel.nextElementSibling !== list) list.parentElement.insertBefore(panel, list);
+        return true;
+    }
+
+    // Roles with a loan on its way, and loans sent from this page that went through.
+    const panelBusy = new Set();
+    const loanedHere = new Set();
+    // Why the last press did nothing, when the answer belongs to no row of its own.
+    let panelNote = null;
+
+    function loanKey(role) {
+        return role.ocKey + '::' + role.occupant.id;
+    }
+
+    function panelRows(data) {
+        const rows = [];
+        for (const role of getCrew()) {
+            const state = computeState(role, role.itemId, data);
+            if (state == null) continue;
+            const done = loanedHere.has(loanKey(role));
+            // Somebody who already has the item needs nothing from here, unless it was
+            // this page that just gave it to them.
+            if (state.kind === 'out' && !done) continue;
+            rows.push({ role: role, state: state, done: done, busy: panelBusy.has(role.ocKey), first: focused(role.ocKey) });
+        }
+        // The roles the player clicked on come first; the rest keep the crimes tab's order.
+        return rows.filter(function (row) { return row.first; }).concat(rows.filter(function (row) { return !row.first; }));
+    }
+
+    function minutesAgo(at) {
+        const minutes = Math.round((Date.now() - at) / 60000);
+        if (minutes < 60) return minutes + ' min ago';
+        return Math.round(minutes / 60) + ' h ago';
+    }
+
+    function addIcon(host, html) {
         const ico = document.createElement('span');
         ico.className = 'silmaril-chip-ico';
-        ico.innerHTML = ICON_SPIN;
-        const stack = document.createElement('span');
-        stack.className = 'silmaril-chip-stack';
-        const label = document.createElement('span');
-        label.className = 'silmaril-chip-lbl';
-        label.textContent = 'Loaning';
-        stack.appendChild(label);
-        chip.appendChild(ico);
-        chip.appendChild(stack);
+        ico.innerHTML = html;
+        host.appendChild(ico);
     }
 
-    // --- the confirmation --------------------------------------------------------
-
-    let openPopover = null;
-
-    function closeConfirm() {
-        openPopover?.remove();
-        openPopover = null;
+    function addText(host, text) {
+        const span = document.createElement('span');
+        span.textContent = text;
+        host.appendChild(span);
+        return span;
     }
 
-    function positionPopover(pop, anchor) {
-        const rect = anchor.getBoundingClientRect();
-        const width = pop.offsetWidth;
-        const height = pop.offsetHeight;
-        let left = rect.left + (rect.width / 2) - (width / 2);
-        left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
-        let top = rect.bottom + 8;
-        if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 8);
-        pop.style.left = left + 'px';
-        pop.style.top = top + 'px';
+    function addButton(host, text, go, onPress) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'silmaril-btn' + (go ? ' silmaril-go' : ' silmaril-ghost');
+        button.textContent = text;
+        button.addEventListener('click', function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            onPress();
+        });
+        host.appendChild(button);
+        return button;
     }
 
-    function openConfirm(anchor, slot, state) {
-        closeConfirm();
-        const name = itemName(state);
-        const pop = document.createElement('div');
-        pop.className = 'silmaril-pop';
-
-        const question = document.createElement('div');
-        question.className = 'silmaril-cq';
-        question.textContent = 'Loan to ' + slot.occupant.name + '?';
-
+    function buildPanelRow(row, ownId) {
+        const { role, state } = row;
         const line = document.createElement('div');
-        line.className = 'silmaril-ci';
+        line.className = 'silmaril-r' + (row.first ? ' silmaril-next' : '') +
+            (row.done ? ' silmaril-ok' : state.kind === 'fail' ? ' silmaril-fail' : '');
+        line.dataset.ocKey = role.ocKey;
+
         const art = document.createElement('img');
         art.className = 'silmaril-chip-art';
         art.src = '/images/items/' + state.itemId + '/small.png';
         art.alt = '';
-        art.style.width = '18px';
-        art.style.height = '18px';
         art.addEventListener('error', function () { art.style.display = 'none'; });
-        const itemLabel = document.createElement('span');
-        itemLabel.className = 'silmaril-it';
-        itemLabel.textContent = name;
-        const free = document.createElement('span');
-        free.className = 'silmaril-fr';
-        // A retried failure arrives without a count of its own, so read it from the entry.
-        free.textContent = (state.free ?? freeCount(state.entry)) + ' free';
         line.appendChild(art);
-        line.appendChild(itemLabel);
-        line.appendChild(free);
 
-        const note = document.createElement('div');
-        note.className = 'silmaril-cn';
-        note.textContent = 'Marked out of the armoury in their name until they return it.';
+        const text = document.createElement('div');
+        text.className = 'silmaril-rt';
+        const item = document.createElement('span');
+        item.className = 'silmaril-it';
+        item.textContent = state.entry?.name?.trim() || 'Item not seen in the armoury yet';
+        const crew = document.createElement('span');
+        crew.className = 'silmaril-rc';
+        crew.appendChild(document.createTextNode('to '));
+        const to = document.createElement('span');
+        to.className = 'silmaril-to';
+        to.textContent = role.occupant.name + (role.occupant.id === ownId ? ' (you)' : '');
+        crew.appendChild(to);
+        crew.appendChild(document.createTextNode(' · ' + [role.scenario, role.role].filter(Boolean).join(' · ')));
+        text.appendChild(item);
+        text.appendChild(crew);
+        if (state.kind === 'fail') {
+            const error = document.createElement('span');
+            error.className = 'silmaril-re';
+            error.textContent = state.message;
+            error.title = state.message;
+            text.appendChild(error);
+        }
+        line.appendChild(text);
 
-        const actions = document.createElement('div');
-        actions.className = 'silmaril-ca';
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.className = 'silmaril-btn silmaril-ghost';
-        cancel.textContent = 'Cancel';
-        const commit = document.createElement('button');
-        commit.type = 'button';
-        commit.className = 'silmaril-btn silmaril-go';
-        commit.textContent = 'Loan';
-        actions.appendChild(cancel);
-        actions.appendChild(commit);
-
-        pop.appendChild(question);
-        pop.appendChild(line);
-        pop.appendChild(note);
-        pop.appendChild(actions);
-        document.body.appendChild(pop);
-        positionPopover(pop, anchor);
-        openPopover = pop;
-
-        cancel.addEventListener('click', function (event) {
-            event.stopPropagation();
-            closeConfirm();
-        });
-        commit.addEventListener('click', function (event) {
-            event.stopPropagation();
-            const wrap = slot.wrapper.querySelector('.silmaril-chip-wrap');
-            closeConfirm();
-            if (wrap != null) startLoan(slot, state.itemId, wrap);
-        });
-        pop.addEventListener('click', function (event) { event.stopPropagation(); });
+        const action = document.createElement('div');
+        action.className = 'silmaril-ra';
+        if (row.done) {
+            addIcon(action, ICON_CHECK);
+            addText(action, 'Loaned');
+        } else if (row.busy) {
+            addIcon(action, ICON_SPIN);
+            addText(action, 'Loaning');
+        } else if (state.kind === 'ready' || state.kind === 'fail') {
+            addText(action, freeCount(state.entry) + ' free');
+            const button = addButton(action, state.kind === 'fail' ? 'Retry' : 'Loan', true, function () {
+                loanFromPanel(role);
+            });
+            button.title = 'Loan one ' + itemName(state) + ' to ' + role.occupant.name + '.';
+        } else if (state.kind === 'gone') {
+            addText(action, 'None free');
+        } else if (state.entry != null) {
+            // Counted over the API, with no copy named: Torn only names a stacked item's
+            // copies on the armoury page itself, once its section has been opened.
+            addText(action, freeCount(state.entry) + ' free');
+            const category = categoryOf(state.itemId);
+            if (category != null) {
+                const link = document.createElement('a');
+                link.className = 'silmaril-link';
+                link.href = sectionAddress(category);
+                link.textContent = 'Open ' + sectionLabel(category);
+                link.title = 'Open the ' + sectionLabel(category) + ' section. The Loan button appears here once it has loaded.';
+                link.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openArmourySection(category);
+                });
+                action.appendChild(link);
+            } else {
+                addText(action, 'open its section');
+            }
+        } else if (apiSyncing) {
+            addIcon(action, ICON_SPIN);
+            addText(action, 'Reading armoury');
+        } else {
+            const button = addButton(action, hasApiKey() ? 'Find it' : 'Add API key', false, function () {
+                refreshArmoury(state);
+            });
+            button.title = armouryHintTitle();
+            if (apiNote != null) addText(action, apiNote).className = 'silmaril-re';
+        }
+        line.appendChild(action);
+        return line;
     }
 
-    // Anything that moves the page out from under an anchored popover closes it, which
-    // on a list Torn re-renders every second is safer than trying to follow it.
-    document.addEventListener('pointerdown', function (event) {
-        if (openPopover != null && !openPopover.contains(event.target)) closeConfirm();
-    }, true);
-    document.addEventListener('keydown', function (event) {
-        if (event.key === 'Escape') closeConfirm();
-    });
-    window.addEventListener('scroll', closeConfirm, true);
-    window.addEventListener('resize', closeConfirm);
+    function buildPanel(rows, ownId) {
+        const panel = document.createElement('div');
+        panel.className = 'silmaril-panel';
 
-    // --- the crew handover -------------------------------------------------------
-    // Torn's rules allow a script to send Torn a request only when the player asked for
-    // that one request, so a handover is a queue rather than a burst: every press of the
-    // button loans one item, to the next ticked row, and the rows tick off as they go.
+        const head = document.createElement('div');
+        head.className = 'silmaril-ph';
+        const title = document.createElement('span');
+        title.className = 'silmaril-pt';
+        title.textContent = 'Organized crime kit';
+        const waiting = rows.filter(function (row) { return !row.done; }).length;
+        const newest = Math.max.apply(null, rows.map(function (row) { return row.role.seen ?? 0; }));
+        const sub = document.createElement('span');
+        sub.className = 'silmaril-ps';
+        sub.textContent = (waiting === 1 ? '1 role needs an item' : waiting + ' roles need an item') +
+            (Date.now() - newest > 15 * 60 * 1000 ? ' · crimes tab read ' + minutesAgo(newest) : '');
+        title.appendChild(sub);
+        head.appendChild(title);
+        addButton(head, 'Crimes', false, function () { openFactionTab('crimes'); })
+            .title = 'Back to the organized crimes.';
+        panel.appendChild(head);
 
-    function openBatch(candidates, ownId) {
-        closeConfirm();
-        const overlay = document.createElement('div');
-        overlay.className = 'silmaril-overlay';
-        const modal = document.createElement('div');
-        modal.className = 'silmaril-modal';
-
-        const question = document.createElement('div');
-        question.className = 'silmaril-cq';
-        const rows = document.createElement('div');
-        rows.className = 'silmaril-rows';
-
-        const boxes = [];
-        for (const candidate of candidates) {
-            const row = document.createElement('label');
-            row.className = 'silmaril-r';
-            const box = document.createElement('input');
-            box.type = 'checkbox';
-            box.checked = true;
-            const art = document.createElement('img');
-            art.className = 'silmaril-chip-art';
-            art.src = '/images/items/' + candidate.state.itemId + '/small.png';
-            art.alt = '';
-            art.addEventListener('error', function () { art.style.display = 'none'; });
-            const item = document.createElement('span');
-            item.className = 'silmaril-it';
-            item.textContent = itemName(candidate.state);
-            const to = document.createElement('span');
-            to.className = 'silmaril-to';
-            to.textContent = candidate.slot.occupant.name;
-            if (candidate.slot.occupant.id === ownId) {
-                const you = document.createElement('span');
-                you.className = 'silmaril-you';
-                you.textContent = ' (you)';
-                to.appendChild(you);
-            }
-            const mark = document.createElement('span');
-            mark.className = 'silmaril-rm';
-            row.appendChild(box);
-            row.appendChild(art);
-            row.appendChild(item);
-            row.appendChild(to);
-            row.appendChild(mark);
-            rows.appendChild(row);
-            boxes.push({ box: box, row: row, mark: mark, candidate: candidate, done: false });
+        if (loansDenied) {
+            const notice = document.createElement('div');
+            notice.className = 'silmaril-notice';
+            addIcon(notice, ICON_LOCK);
+            addText(notice, 'Armoury loans are not yours to give. Ask an officer to hand these out.');
+            panel.appendChild(notice);
+            return panel;
         }
+
+        const list = document.createElement('div');
+        for (const row of rows) list.appendChild(buildPanelRow(row, ownId));
+        panel.appendChild(list);
 
         const foot = document.createElement('div');
-        foot.className = 'silmaril-foot';
-        foot.textContent = 'Each one is free in the armoury as far as this has seen. One press loans one item.';
+        foot.className = 'silmaril-pf';
+        foot.textContent = panelNote ?? 'One press loans one item, to the member named on its row.';
+        panel.appendChild(foot);
+        return panel;
+    }
 
-        const actions = document.createElement('div');
-        actions.className = 'silmaril-ca';
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.className = 'silmaril-btn silmaril-ghost';
-        cancel.textContent = 'Close';
-        const commit = document.createElement('button');
-        commit.type = 'button';
-        commit.className = 'silmaril-btn silmaril-go';
-        actions.appendChild(cancel);
-        actions.appendChild(commit);
-
-        let busy = false;
-        function pending() {
-            return boxes.filter(function (entry) { return !entry.done && entry.box.checked; });
+    function scanLoanPanel() {
+        const existing = document.querySelector('.silmaril-panel');
+        if (!armouryTabIsActive()) {
+            existing?.remove();
+            return;
         }
-        function refreshQueue() {
-            const left = pending();
-            boxes.forEach(function (entry) { entry.row.classList.toggle('silmaril-next', entry === left[0]); });
-            if (left.length > 0) {
-                question.textContent = 'Loan ' + left.length + (left.length === 1 ? ' item' : ' items') + ', one press each';
-                commit.textContent = 'Loan next';
-                commit.disabled = busy;
-                return;
-            }
-            const finished = boxes.some(function (entry) { return entry.done; });
-            question.textContent = finished ? 'All done' : 'Nothing ticked';
-            commit.textContent = 'Done';
-            commit.disabled = busy || !finished;
+        const rows = panelRows(readLoanState());
+        if (rows.length === 0) {
+            existing?.remove();
+            return;
         }
-        boxes.forEach(function (entry) { entry.box.addEventListener('change', refreshQueue); });
-        refreshQueue();
+        // Only what the list is waiting on is worth reading, and both reads keep their
+        // own interval, so asking on every scan answers rarely.
+        for (const row of rows) {
+            if (!row.done) wantedItems.add(row.state.itemId);
+        }
+        syncArmoury(false);
+        syncCrimes(false);
 
-        modal.appendChild(question);
-        modal.appendChild(rows);
-        modal.appendChild(foot);
-        modal.appendChild(actions);
-        overlay.appendChild(modal);
-        document.body.appendChild(overlay);
+        const ownId = getUser()?.id ?? null;
+        const signature = JSON.stringify([loansDenied, apiSyncing, apiNote, hasApiKey(), panelNote, ownId,
+            rows.map(function (row) {
+                return [row.role.ocKey, row.role.occupant.id, row.role.occupant.name, row.state.kind,
+                    row.state.itemId, freeCount(row.state.entry), row.state.message ?? '', row.done, row.busy, row.first];
+            }),
+            Math.floor(Math.max.apply(null, rows.map(function (row) { return row.role.seen ?? 0; })) / 60000)]);
+        let panel = existing;
+        if (panel == null || panel.dataset.silmarilSig !== signature) {
+            const fresh = buildPanel(rows, ownId);
+            fresh.dataset.silmarilSig = signature;
+            if (panel != null) panel.replaceWith(fresh);
+            panel = fresh;
+        }
+        if (!placePanel(panel)) {
+            panel.remove();
+            return;
+        }
+        if (focus != null && !focus.scrolled && rows.some(function (row) { return row.first; })) {
+            focus.scrolled = true;
+            panel.scrollIntoView({ block: 'nearest' });
+        }
+    }
 
-        function close() { overlay.remove(); }
-        cancel.addEventListener('click', close);
-        overlay.addEventListener('click', function (event) { if (event.target === overlay) close(); });
-        commit.addEventListener('click', async function () {
-            if (busy) return;
-            const entry = pending()[0];
-            if (entry == null) {
-                close();
-                return;
-            }
-            busy = true;
-            entry.box.disabled = true;
-            entry.mark.innerHTML = ICON_SPIN;
-            refreshQueue();
-            const candidate = entry.candidate;
-            const wrap = candidate.slot.wrapper.querySelector('.silmaril-chip-wrap');
-            if (wrap != null) setChipBusy(wrap);
-            const result = await performLoan(candidate.state.itemId, candidate.slot.occupant, candidate.slot);
-            if (wrap != null) wrap.dataset.silmarilBusy = '0';
-            busy = false;
-            entry.done = true;
-            if (result.denied) {
-                close();
-                markDenied();
-                return;
-            }
-            if (result.ok) slotFailures.delete(candidate.slot.ocKey);
-            else if (!result.stale) slotFailures.set(candidate.slot.ocKey, result.message);
-            entry.row.classList.add(result.ok ? 'silmaril-ok' : 'silmaril-fail');
-            entry.mark.innerHTML = result.ok ? ICON_CHECK : ICON_ALERT;
-            if (!result.ok) {
-                entry.row.title = result.message;
-                foot.textContent = result.message;
-            }
-            if (wrap != null) wrap.remove();
-            scanCrimes();
-            refreshQueue();
-        });
+    async function loanFromPanel(role) {
+        if (panelBusy.has(role.ocKey)) return;
+        // A retry clears the old verdict, so the role is judged on what is true now.
+        slotFailures.delete(role.ocKey);
+        panelNote = null;
+        panelBusy.add(role.ocKey);
+        scanLoanPanel();
+        let result;
+        try {
+            result = await performLoan(role);
+        } catch (error) {
+            console.error(`${LOG_PREFIX} Loan error:`, error);
+            result = { ok: false, message: 'The request did not get through. Try again in a moment.' };
+        } finally {
+            panelBusy.delete(role.ocKey);
+        }
+        if (result.denied) {
+            markDenied();
+            return;
+        }
+        if (result.ok) {
+            loanedHere.add(loanKey(role));
+            focus?.keys.delete(role.ocKey);
+        } else if (result.stale) {
+            panelNote = result.message;
+        } else {
+            slotFailures.set(role.ocKey, result.message);
+        }
+        scanLoanPanel();
     }
 
     // --- sending the loan --------------------------------------------------------
@@ -2524,15 +2687,21 @@
         return { success: !looksDenied(message) && (confirmed || affirmative.test(message)), message };
     }
 
-    // Sends one loan. The only thing that changes between loaning to yourself and
-    // loaning to a crew member is this user field.
+    // Sends one loan, to the member holding one role. The only thing that changes between
+    // loaning to yourself and loaning to a crew member is the user field.
     const pendingLoans = new Set();
 
-    async function performLoan(itemId, recipient, slot) {
-        const current = slot.wrapper.isConnected ? readSlot(slot.wrapper) : null;
-        if (loansDenied || !crimesTabIsActionable() || !current || current.ocKey !== slot.ocKey ||
-                current.occupant?.id !== recipient.id || getSlotItemId(current, getSlotItemCache()) !== itemId) {
-            return { ok: false, stale: true, message: 'This role changed. Check its current occupant and item.' };
+    async function performLoan(role) {
+        // Never from any other tab: see "the armoury tab" above.
+        if (!armouryTabIsActive()) {
+            return { ok: false, stale: true, message: 'Loans are only sent from the armoury tab.' };
+        }
+        // Checked against what the crimes tab and the API know now, not what they knew
+        // when the list was drawn.
+        const current = findCrewRole(role.ocKey);
+        const itemId = role.itemId;
+        if (loansDenied || current == null || current.occupant.id !== role.occupant.id || current.itemId !== itemId) {
+            return { ok: false, stale: true, message: 'This role changed. Open the crimes tab to see who holds it now.' };
         }
         const data = readLoanState();
         const state = computeState(current, itemId, data);
@@ -2557,7 +2726,7 @@
             quantity: '1'
         });
 
-        console.log(`${LOG_PREFIX} Loaning item ${itemId} (armoury id ${armoryId}) to ${recipient.name} [${recipient.id}]`);
+        console.log(`${LOG_PREFIX} Loaning item ${itemId} (armoury id ${armoryId}) to ${current.occupant.name} [${current.occupant.id}]`);
         pendingLoans.add(itemId);
         try {
             const response = await fetch(`/factions.php?rfcv=${encodeURIComponent(rfcv)}`, {
@@ -2589,8 +2758,8 @@
                     fresh.updated = Date.now();
                     saveItems(store);
                 }
-                markHeld(itemId, recipient.id);
-                if (slot != null) rememberPossession(slot, true);
+                markHeld(itemId, current.occupant.id);
+                rememberPossession(current, true);
                 return { ok: true, message: result.message };
             }
             if (looksDenied(result.message)) {
@@ -2612,15 +2781,14 @@
 
     function markDenied() {
         loansDenied = true;
-        closeConfirm();
         document.querySelectorAll('.silmaril-chip-wrap, .silmaril-itembar').forEach(function (el) { el.remove(); });
         showDenialNotice();
+        scanLoanPanel();
     }
 
     function showDenialNotice() {
-        if (document.querySelector('.silmaril-notice') != null) return;
         const host = document.querySelector('#faction-crimes-root') ?? document.querySelector('#faction-crimes');
-        if (host == null) return;
+        if (host == null || host.querySelector(':scope > .silmaril-notice') != null) return;
         const notice = document.createElement('div');
         notice.className = 'silmaril-notice';
         const ico = document.createElement('span');
@@ -2632,21 +2800,6 @@
         notice.appendChild(ico);
         notice.appendChild(text);
         host.insertBefore(notice, host.firstChild);
-    }
-
-    async function startLoan(slot, itemId, wrap) {
-        if (wrap.dataset.silmarilBusy === '1') return;
-        setChipBusy(wrap);
-        const result = await performLoan(itemId, slot.occupant, slot);
-        wrap.dataset.silmarilBusy = '0';
-        if (result.denied) {
-            markDenied();
-            return;
-        }
-        if (result.ok) slotFailures.delete(slot.ocKey);
-        else if (!result.stale) slotFailures.set(slot.ocKey, result.message);
-        wrap.remove();
-        scanCrimes();
     }
 
     // --- the bar above each crime's slot row -------------------------------------
@@ -2685,25 +2838,13 @@
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'silmaril-btn';
-            button.textContent = 'Loan the ' + missing.length + ' missing';
+            button.textContent = 'Loan ' + missing.length + ' in armoury';
+            button.title = 'Opens the armoury tab with these roles at the top of its list.';
             button.addEventListener('click', function (event) {
                 event.preventDefault();
                 event.stopPropagation();
-                const currentRow = bar.nextElementSibling;
-                const data = readLoanState();
-                const slotItems = getSlotItemCache();
-                const currentMissing = [];
-                if (!loansDenied && crimesTabIsActionable()) {
-                    for (const wrapper of findAllSlotWrappers()) {
-                        if (wrapper.parentElement !== currentRow) continue;
-                        const slot = readSlot(wrapper);
-                        if (!slot?.occupant) continue;
-                        const state = computeState(slot, getSlotItemId(slot, slotItems), data);
-                        if (state?.kind === 'ready') currentMissing.push({ slot, state });
-                    }
-                }
-                if (currentMissing.length) openBatch(currentMissing, getUser()?.id ?? null);
-                else scanCrimes();
+                focusRoles(missing.map(function (e) { return e.slot.ocKey; }));
+                openArmoury();
             });
             bar.appendChild(button);
         }
@@ -2745,15 +2886,29 @@
 
         const ownId = getUser()?.id ?? null;
         const byRow = new Map();
-        wantedItems.clear();
         slotsAwaitingItems = false;
         slotsOnScreen = false;
         const wrappers = findAllSlotWrappers();
         const data = wrappers.length ? readLoanState() : null;
+        // What the armoury tab will be asked to loan: every crime on screen, and every
+        // occupied role in it that needs an item.
+        const crimesOnScreen = new Set();
+        const crew = [];
         for (const wrapper of wrappers) {
             const slot = readSlot(wrapper);
             if (slot == null) continue;
             const itemId = getSlotItemId(slot, slotItems);
+            crimesOnScreen.add(slot.ocId);
+            if (slot.occupant != null && itemId != null && itemId !== NO_ITEM) {
+                crew.push({
+                    ocKey: slot.ocKey,
+                    ocId: slot.ocId,
+                    scenario: slot.scenario,
+                    role: slot.role,
+                    occupant: { id: slot.occupant.id, name: slot.occupant.name },
+                    itemId: itemId
+                });
+            }
             if (slot.occupant != null) {
                 slotsOnScreen = true;
                 // Still unexplained: either it needs an item and nobody has said which, or
@@ -2776,6 +2931,9 @@
         for (const [row, entries] of byRow) {
             applyItemBar(row, entries, ownId);
         }
+        // Only from a crimes list the player can see: one left behind a hidden tab may
+        // no longer be redrawn, and the API is then the fresher of the two.
+        if (crimesOnScreen.size > 0 && wrappers.some(isShown)) recordCrew(crimesOnScreen, crew);
         // Only a page actually showing chips is worth spending a call on, and the sync
         // holds its own interval, so this asks on every scan and answers rarely.
         if (byRow.size > 0) syncArmoury(false);
@@ -2789,9 +2947,6 @@
             const row = bar.nextElementSibling;
             if (row == null || !byRow.has(row)) bar.remove();
         });
-        // The popover is anchored to a chip; if Torn has re-rendered that chip away,
-        // there is nothing left for the confirmation to be about.
-        if (openPopover != null && !document.body.contains(openPopover)) openPopover = null;
     }
 
     // --- wiring ----------------------------------------------------------------
@@ -2817,13 +2972,19 @@
     listenForCrimeList();
 
     function runScan() {
+        // Both tabs say which items they are waiting on, and the armoury read covers both.
+        wantedItems.clear();
         scanArmoury();
         scanCrimes();
+        scanLoanPanel();
     }
 
     const scheduleScan = debounce(runScan, 150);
 
     new MutationObserver(scheduleScan).observe(document.body, { childList: true, subtree: true });
+    // Switching faction tabs can be no more than a change of address and of which tab is
+    // shown, which the observer above does not hear.
+    window.addEventListener('hashchange', scheduleScan);
     // Torn mutates the DOM near-constantly (countdowns, chat, sidebar timers),
     // which can starve the debounced observer callback forever — so the
     // interval calls the scan directly to guarantee it keeps running.
