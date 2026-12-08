@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crimes Rewards Value
 // @namespace    https://github.com/SOLiNARY
-// @version      0.6.8
+// @version      0.6.9
 // @description  Shows the market value of all crime rewards. After an update, a "What's new" popup lists what changed.
 // @author       Ramin Quluzade, Silmaril [2665762]
 // @license      MIT License
@@ -13,6 +13,9 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.deleteValue
 // @run-at       document-idle
 // ==/UserScript==
  
@@ -25,7 +28,7 @@
     // shows one panel, not eight. The DOM is the channel because userscript sandboxes cannot see
     // each other's globals, and it needs no grants beyond what each script already asks for.
 
-    const SCRIPT_VERSION = "0.6.8";  // keep in sync with @version above
+    const SCRIPT_VERSION = "0.6.9";  // keep in sync with @version above
     const WHATS_NEW_NAME = "Crimes Rewards Value";
     const WHATS_NEW_KEY = "silmaril-rewards-value-last-seen-version";
     // Newest release first. Every release above the version last seen is shown at once, so
@@ -264,7 +267,17 @@
         (typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler));
     const privateStorage = !isPda && typeof GM_getValue === 'function' &&
         typeof GM_setValue === 'function' && typeof GM_deleteValue === 'function';
+    // Userscripts on Safari and Greasemonkey keep values only through the promise-based GM.*
+    // calls. Without this they kept the key for one page, so it was asked for every day.
+    const asyncStorage = !isPda && !privateStorage && typeof GM !== 'undefined' && GM != null &&
+        typeof GM.getValue === 'function' && typeof GM.setValue === 'function';
+    // A manager with no storage of its own keeps the key in the page, as before 0.6.7, rather
+    // than asking for it every day.
+    const pageStorage = !isPda && !privateStorage && !asyncStorage;
+    // Set once a key is typed or cleared here, so a late read of the saved one cannot undo it.
+    let apiKeyChosen = false;
     let apiKey = loadApiKey();
+    const apiKeyLoading = loadApiKeyFromAsyncStorage();
     const numberPattern = /\/(\d+)\//;
     const rarityScores = { "Uncommon": 850, "Rare": 8_500, "Epic": 85_000, "Legendary": 850_000 };
 
@@ -503,9 +516,27 @@ span#silmaril-crimes-rewards-value-total {
                 // The key can still be used in memory for this page.
             }
         }
-        try { localStorage.removeItem(keyName); } catch {}
+        // The page copy goes once it is in the manager; 'async' moves it once read.
+        if (privateStorage || isPda) {
+            try { localStorage.removeItem(keyName); } catch {}
+        }
         if (validApiKey(key)) return key;
         return validApiKey(pdaApiKey) ? pdaApiKey : null;
+    }
+
+    async function loadApiKeyFromAsyncStorage() {
+        if (!asyncStorage) return;
+        try {
+            const saved = await GM.getValue(keyName, null);
+            if (validApiKey(saved)) {
+                if (!apiKeyChosen) apiKey = saved;
+            } else if (validApiKey(apiKey) && !apiKeyChosen) {
+                await GM.setValue(keyName, apiKey);
+                localStorage.removeItem(keyName);
+            }
+        } catch {
+            // The key loadApiKey found can still be used for this page.
+        }
     }
 
     // Outside PDA the placeholder stays as written, and it is 16 characters long too.
@@ -515,7 +546,19 @@ span#silmaril-crimes-rewards-value-total {
 
     function saveApiKey(key) {
         apiKey = key;
-        try { localStorage.removeItem(keyName); } catch {}
+        apiKeyChosen = true;
+        try {
+            if (pageStorage && key) localStorage.setItem(keyName, key);
+            else localStorage.removeItem(keyName);
+        } catch {}
+        if (asyncStorage) {
+            try {
+                Promise.resolve(key ? GM.setValue(keyName, key)
+                    : (typeof GM.deleteValue === 'function' ? GM.deleteValue(keyName) : GM.setValue(keyName, ''))).catch(() => {});
+            } catch {
+                console.warn('[TornCrimesRewardsValue] Could not update private key storage.');
+            }
+        }
         if (privateStorage) {
             try {
                 if (key) GM_setValue(keyName, key);
@@ -528,7 +571,7 @@ span#silmaril-crimes-rewards-value-total {
 
     function promptForKey() {
         const value = prompt('Enter a public Torn API key to load item prices.' +
-            (privateStorage ? '' : ' This key is kept only until the page closes.') +
+            (isPda ? ' This key is kept only until the page closes.' : '') +
             (apiKey ? ' Leave blank to keep the current key or type CLEAR to remove it.' : ''), '')?.trim();
         if (value === 'CLEAR') saveApiKey(null);
         else if (validApiKey(value)) saveApiKey(value);
@@ -539,6 +582,8 @@ span#silmaril-crimes-rewards-value-total {
         try {
             if (db && localStorage.getItem(priceDateKey) === getToday()) return;
         } catch {}
+        // A saved key the manager is still reading is worth the wait, rather than a prompt.
+        await apiKeyLoading;
         if (ask && !apiKey) promptForKey();
         const requestedKey = apiKey;
         if (!requestedKey) return;

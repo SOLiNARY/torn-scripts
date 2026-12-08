@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Market Filler
 // @namespace    https://github.com/SOLiNARY
-// @version      3.2.2
+// @version      3.2.3
 // @description  Adds a Fill button to every row when you list on the Item Market: one click sets the price and quantity. Price from listings (cheapest minus $1 by default), market value or live bazaars via weav3r.dev, with your own formula, a set price like =1, and min/max ranges. A popup shows the 5 cheapest listings; click one to undercut it. Quantity modes, per-category settings, per-item formulas from the ƒ by the star, favourites with Fill All. Open settings with the cog on the Fill All bar or by holding Fill for 2s. A small chart icon by the star opens item analytics: item-market and bazaar listings on one price ladder (or just one of them), what each keeps after the market fee, whether a bazaar would pay more, where your price lands, stack sizes, and what your formula picked.
 // @author       Silmaril [2665762]
 // @license      MIT License
@@ -14,6 +14,9 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.deleteValue
 // @grant        GM_xmlhttpRequest
 // @connect      weav3r.dev
 // @connect      api.torn.com
@@ -23,7 +26,7 @@
     'use strict';
 
     // Keep in sync with @version above — it keys the "What's new" popup.
-    const SCRIPT_VERSION = "3.2.2";
+    const SCRIPT_VERSION = "3.2.3";
 
     const itemUrl = "https://api.torn.com/torn/{itemId}?selections=items&key={apiKey}&comment=MarketFiller";
     const marketUrl = "https://api.torn.com/v2/market/{itemId}?selections=itemMarket&comment=MarketFiller";
@@ -90,7 +93,19 @@
     // GMforPDA implements GM_setValue with the page's localStorage.
     const isPda = validApiKey(pdaApiKey) || typeof PDA_httpGet === 'function' ||
         (typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler));
+    // Where a typed key is kept between visits: see pickApiKeyStore.
+    const apiKeyStore = pickApiKeyStore();
+    // Torn refused PDA's own key on this page. Not remembered past the page: PDA keeps its key
+    // current, so the next page tries it again.
+    let pdaKeyRefused = false;
+    // A key was typed, saved, forgotten or refused here, so a late read of the saved one must
+    // not replace it.
+    let apiKeyChosen = false;
     let apiKey = loadApiKey();
+    // Userscripts on Safari and Greasemonkey read their storage only asynchronously. A Torn call
+    // waits for that read, and Fill does not ask for a key while it runs.
+    let apiKeyLoaded = apiKeyStore !== 'async';
+    const apiKeyLoading = loadApiKeyFromAsyncStore();
     try {
         GM_registerMenuCommand('Open Settings', openSettingsModal);
         GM_registerMenuCommand("What's new", function(){ openChangelogModal(CHANGELOG); });
@@ -132,6 +147,16 @@
     // Write every line for a player, not a developer: one short sentence, plain words,
     // what changed for them rather than what changed in the code.
     const CHANGELOG = [
+        {
+            version: "3.2.3",
+            date: "2026-12-08",
+            changes: [
+                'Your API key is remembered between visits again, so Fill no longer asks for it every time you list.',
+                'Tapping Fill, or anywhere outside an item&rsquo;s ƒ box, now saves what you typed in it; &times; closes it without saving.',
+                'Scrolling or zooming the page no longer closes the ƒ box.',
+                'A formula saved in another tab now works here without a refresh.'
+            ]
+        },
         {
             version: "3.2.2",
             date: "2026-11-27",
@@ -336,7 +361,19 @@
     // One item's own price and quantity, set from the ƒ icon on its row, keyed by item id. They
     // win over the item's category and the defaults; a blank one falls through as before.
     const itemFormulasKey = "silmaril-torn-market-filler-item-formulas";
-    let itemFormulas = loadItemFormulas();
+    // The stored text this map was read from. currentItemFormulas() reads again whenever storage
+    // holds something else, so a formula saved in another tab counts here too, and a save here
+    // never writes this tab's out-of-date copy over it.
+    let itemFormulasRaw = null;
+    let itemFormulas = {};
+    // Another tab saved a formula: the ƒ icons here show it straight away.
+    window.addEventListener('storage', function(event){
+        if (event.key === itemFormulasKey || event.key === null){
+            document.querySelectorAll('.tmf-own[data-tmf-item-id]').forEach(function(icon){
+                renderOwnFormulaIcon(icon, icon.dataset.tmfItemId);
+            });
+        }
+    });
 
     // Which of the script's extra row controls show. All of them do until the Display tab in
     // settings turns one off. A class on <html> hides it, so rows added later follow too.
@@ -631,7 +668,7 @@
             event.preventDefault();
             event.stopPropagation();
             if (ownFormulaBox != null && ownFormulaBox.icon === icon){
-                closeOwnFormula();
+                commitOwnFormula();
             } else {
                 openOwnFormula(itemId, icon, row);
             }
@@ -676,7 +713,7 @@
         const box = document.createElement('div');
         box.className = 'tmf-own-box';
         box.innerHTML =
-            '<div class="tmf-own-t"><span></span><span class="tmf-own-x" title="Close">&times;</span></div>' +
+            '<div class="tmf-own-t"><span></span><span class="tmf-own-x" title="Close without saving">&times;</span></div>' +
             '<div class="tmf-own-two">' +
                 '<label>Price<input type="text" class="tmf-own-price" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>' +
                 '<label>Quantity<input type="text" class="tmf-own-qty" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>' +
@@ -697,7 +734,7 @@
             escapeHtml(inheritedPrice) + '</code> · <code>' + escapeHtml(inheritedQty) + '</code>' + (category == null ? ', or its category once it has been filled' : '') + '.' +
             ' A set price starts with =, so <code>=1</code> is exactly $1.';
         document.body.appendChild(box);
-        ownFormulaBox = { box: box, icon: icon, itemId: itemId };
+        ownFormulaBox = { box: box, icon: icon, itemId: itemId, price: priceInput.value, quantity: qtyInput.value };
         placeOwnFormula();
 
         box.querySelector('.tmf-own-x').addEventListener('click', closeOwnFormula);
@@ -719,7 +756,9 @@
                 closeOwnFormula();
             }
         });
-        document.addEventListener('pointerdown', closeOwnFormulaOutside, true);
+        document.addEventListener('pointerdown', ownFormulaPointerDown, true);
+        document.addEventListener('pointerup', ownFormulaPointerUp, true);
+        document.addEventListener('pointercancel', ownFormulaPointerCancel, true);
         window.addEventListener('resize', placeOwnFormula);
     }
 
@@ -742,9 +781,45 @@
         box.style.setProperty('--tmf-own-arrow', Math.max(10, Math.min(width - 20, centre - left - 5)) + 'px');
     }
 
-    function closeOwnFormulaOutside(event){
-        if (ownFormulaBox != null && !ownFormulaBox.box.contains(event.target) && event.target !== ownFormulaBox.icon){
+    // A tap outside the box closes it, and keeps what was typed (commitOwnFormula). A scroll, a
+    // pinch or a drag does not: on a phone that is how Save is reached with the keyboard up, and
+    // closing the box then threw the formula away. The tap is taken on pointerup, which comes
+    // before the click, so a tap on Fill saves the formula first and then fills with it.
+    let ownFormulaTap = null;
+
+    function ownFormulaPointerDown(event){
+        ownFormulaTap = ownFormulaBox != null && !ownFormulaBox.box.contains(event.target) && !ownFormulaBox.icon.contains(event.target)
+            ? { id: event.pointerId, x: event.clientX, y: event.clientY }
+            : null;
+    }
+
+    function ownFormulaPointerUp(event){
+        let tap = ownFormulaTap;
+        ownFormulaTap = null;
+        if (tap == null || tap.id !== event.pointerId || Math.abs(event.clientX - tap.x) > 10 || Math.abs(event.clientY - tap.y) > 10){
+            return;
+        }
+        commitOwnFormula();
+    }
+
+    function ownFormulaPointerCancel(){
+        ownFormulaTap = null;
+    }
+
+    // Closing the box by a tap outside it or on the ƒ again keeps what was typed; only × and
+    // Esc drop it. Before, a tap outside dropped it without a word, and players took it for
+    // saved. A mistake keeps the box open and says what is wrong.
+    function commitOwnFormula(){
+        if (ownFormulaBox == null){
+            return;
+        }
+        let box = ownFormulaBox.box;
+        let price = box.querySelector('.tmf-own-price').value;
+        let quantity = box.querySelector('.tmf-own-qty').value;
+        if (price.trim() === ownFormulaBox.price.trim() && quantity.trim() === ownFormulaBox.quantity.trim()){
             closeOwnFormula();
+        } else {
+            saveOwnFormula();
         }
     }
 
@@ -754,7 +829,10 @@
         }
         ownFormulaBox.box.remove();
         ownFormulaBox = null;
-        document.removeEventListener('pointerdown', closeOwnFormulaOutside, true);
+        document.removeEventListener('pointerdown', ownFormulaPointerDown, true);
+        document.removeEventListener('pointerup', ownFormulaPointerUp, true);
+        document.removeEventListener('pointercancel', ownFormulaPointerCancel, true);
+        ownFormulaTap = null;
         window.removeEventListener('resize', placeOwnFormula);
     }
 
@@ -776,27 +854,31 @@
             priceInput.classList.add('tmf-own-bad');
             err.textContent = 'Price: ' + problem;
             err.hidden = false;
+            // Back to the box, which a tap outside may have left: fix it, or Esc to drop it.
+            priceInput.focus();
             return;
         }
         if (quantity !== '' && !isKnownQuantityMode(quantity)){
             qtyInput.classList.add('tmf-own-bad');
             err.textContent = 'Quantity: use max, max-1, a plain number, or skip.';
             err.hidden = false;
+            qtyInput.focus();
             return;
         }
         let key = String(parseInt(itemId, 10));
+        let formulas = currentItemFormulas();
         if (price === '' && quantity === ''){
-            delete itemFormulas[key];
+            delete formulas[key];
         } else {
-            itemFormulas[key] = {};
+            formulas[key] = {};
             if (price !== ''){
-                itemFormulas[key].price = price;
+                formulas[key].price = price;
             }
             if (quantity !== ''){
-                itemFormulas[key].quantity = quantity;
+                formulas[key].quantity = quantity;
             }
         }
-        saveItemFormulas();
+        saveItemFormulas(formulas);
         renderOwnFormulaIcons(itemId);
         closeOwnFormula();
     }
@@ -1445,32 +1527,132 @@
         return validApiKey(apiKey);
     }
 
-    function loadApiKey(){
-        // Older releases shared this key through the page. Each manager script now has its own store.
-        const legacy = localStorage.getItem(legacyApiKeyName);
-        localStorage.removeItem(legacyApiKeyName);
-        try {
-            const stored = !isPda && typeof GM_getValue === 'function' ? GM_getValue('apiKey', '') : '';
-            if (validApiKey(stored)) return stored;
-            if (!isPda && validApiKey(legacy) && typeof GM_setValue === 'function') GM_setValue('apiKey', legacy);
-        } catch {
-            // Managers without private storage can still use the migrated key in this tab.
+    // Where a key typed into the prompt or Settings is kept between visits:
+    //  - 'sync': the manager's own storage, read at once (Tampermonkey, Violentmonkey).
+    //  - 'async': the manager's own storage, read through a promise (Userscripts on Safari,
+    //    Greasemonkey). 3.2.2 kept the key for the page only there, so Fill asked for it again
+    //    on every visit.
+    //  - 'none': Torn PDA, which has no storage of its own (GMforPDA writes the page's
+    //    localStorage). PDA's own key does the work, and a typed key lasts for the page.
+    //  - 'page': a manager with no storage at all keeps it in the page, as every manager did
+    //    before 3.2.2, rather than asking for it on every visit.
+    function pickApiKeyStore(){
+        if (isPda){
+            return 'none';
         }
-        if (validApiKey(legacy)) return legacy;
-        return !localStorage.getItem(pdaKeyDisabled) && validApiKey(pdaApiKey) ? pdaApiKey : '';
+        if (typeof GM_getValue === 'function' && typeof GM_setValue === 'function'){
+            return 'sync';
+        }
+        if (typeof GM !== 'undefined' && GM != null && typeof GM.getValue === 'function' && typeof GM.setValue === 'function'){
+            return 'async';
+        }
+        return 'page';
+    }
+
+    function loadApiKey(){
+        // Before 3.2.2 the key lived in the page under this name, shared by both fillers. Where
+        // the manager has storage of its own, the key moves there ('async' moves it once read).
+        const legacy = localStorage.getItem(legacyApiKeyName);
+        if (apiKeyStore === 'sync'){
+            try {
+                const stored = GM_getValue('apiKey', '');
+                if (validApiKey(stored)){
+                    return stored;
+                }
+                if (validApiKey(legacy)){
+                    GM_setValue('apiKey', legacy);
+                    localStorage.removeItem(legacyApiKeyName);
+                }
+            } catch {
+                // The manager refused: the key below still works for this page.
+            }
+        } else if (apiKeyStore === 'none'){
+            localStorage.removeItem(legacyApiKeyName);
+        }
+        if (validApiKey(legacy)){
+            return legacy;
+        }
+        return pdaKeyUsable() ? pdaApiKey : '';
+    }
+
+    // The 'async' half of loadApiKey.
+    async function loadApiKeyFromAsyncStore(){
+        if (apiKeyStore !== 'async'){
+            return;
+        }
+        try {
+            const stored = await GM.getValue('apiKey', '');
+            if (validApiKey(stored)){
+                if (!apiKeyChosen){
+                    apiKey = stored;
+                }
+            } else {
+                const legacy = localStorage.getItem(legacyApiKeyName);
+                if (validApiKey(legacy) && !apiKeyChosen){
+                    await GM.setValue('apiKey', legacy);
+                    localStorage.removeItem(legacyApiKeyName);
+                }
+            }
+        } catch {
+            // The manager refused: whatever loadApiKey found still works for this page.
+        } finally {
+            apiKeyLoaded = true;
+        }
     }
 
     function setApiKey(value){
         apiKey = value;
-        if (value) localStorage.removeItem(pdaKeyDisabled);
-        else localStorage.setItem(pdaKeyDisabled, '1');
-        if (isPda) return;
-        try {
-            if (!value && typeof GM_deleteValue === 'function') GM_deleteValue('apiKey');
-            else if (typeof GM_setValue === 'function') GM_setValue('apiKey', value);
-        } catch {
-            // The choice still applies to this tab.
+        apiKeyChosen = true;
+        if (value){
+            localStorage.removeItem(pdaKeyDisabled);
+        } else {
+            // Forgotten in Settings: PDA's own key is set aside too, until a key is typed.
+            localStorage.setItem(pdaKeyDisabled, '1');
         }
+        storeApiKey(value);
+    }
+
+    function storeApiKey(value){
+        try {
+            if (!value){
+                localStorage.removeItem(legacyApiKeyName);
+            }
+            if (apiKeyStore === 'sync'){
+                if (value){
+                    GM_setValue('apiKey', value);
+                } else if (typeof GM_deleteValue === 'function'){
+                    GM_deleteValue('apiKey');
+                } else {
+                    GM_setValue('apiKey', '');
+                }
+            } else if (apiKeyStore === 'async'){
+                const pending = value ? GM.setValue('apiKey', value)
+                    : (typeof GM.deleteValue === 'function' ? GM.deleteValue('apiKey') : GM.setValue('apiKey', ''));
+                Promise.resolve(pending).catch(function(){});
+            } else if (apiKeyStore === 'page' && value){
+                localStorage.setItem(legacyApiKeyName, value);
+            }
+        } catch {
+            // The key still applies to this page.
+        }
+    }
+
+    // Torn said the key is wrong (code 2). A typed key is forgotten, as it always was. PDA's own
+    // key is set aside for this page only: 3.2.2 set it aside for good, so PDA asked for a key
+    // on every page until one was typed. Either way PDA's key steps in if it is still in play;
+    // otherwise the next Fill asks.
+    function refuseApiKey(key){
+        apiKeyChosen = true;
+        if (key === pdaApiKey){
+            pdaKeyRefused = true;
+        } else {
+            storeApiKey('');
+        }
+        apiKey = pdaKeyUsable() ? pdaApiKey : '';
+    }
+
+    function pdaKeyUsable(){
+        return validApiKey(pdaApiKey) && !pdaKeyRefused && !localStorage.getItem(pdaKeyDisabled);
     }
 
     // A bazaar-only setup never calls Torn, so it must never be asked for a key, and nor does a
@@ -1486,8 +1668,7 @@
 
     function buildTornPriceUrl(source, itemId){
         return (source === SOURCE_MARKET_VALUE ? itemUrl : marketUrlV2)
-            .replace("{itemId}", itemId)
-            .replace("{apiKey}", apiKey);
+            .replace("{itemId}", itemId);
     }
 
     // One item's reads for one fill, or for one analytics popup. A source several branches need
@@ -1574,8 +1755,11 @@
     // it becomes a Torn-shaped error that says which of the three it was. Without this the row
     // only said "Failed!" and analytics the browser's own "Unexpected end of JSON input".
     async function fetchTorn(url){
+        // A saved key the manager is still reading is worth the few milliseconds.
+        await apiKeyLoading;
         const requestedKey = apiKey;
         if (!validApiKey(requestedKey)) return { error: { code: 2, error: 'A Torn API key is required.' } };
+        url = url.replace("{apiKey}", requestedKey);
         let failure = null;
         for (let attempt = 0; attempt <= TORN_RETRY_DELAYS_MS.length; attempt++){
             if (attempt > 0){
@@ -1584,7 +1768,7 @@
             }
             let reply = await readTornReply(attempt === 0 ? url : url + "&timestamp=" + Math.floor(Date.now() / 1000), requestedKey);
             if (reply.data != null){
-                if (reply.data.error?.code === 2 && requestedKey === apiKey) setApiKey('');
+                if (reply.data.error?.code === 2 && requestedKey === apiKey) refuseApiKey(requestedKey);
                 return reply.data;
             }
             failure = reply;
@@ -1703,9 +1887,23 @@
         }
     }
 
-    function loadItemFormulas(){
+    function currentItemFormulas(){
+        let raw;
         try {
-            let parsed = JSON.parse(localStorage.getItem(itemFormulasKey) ?? "{}");
+            raw = localStorage.getItem(itemFormulasKey);
+        } catch (error) {
+            return itemFormulas;
+        }
+        if (raw !== itemFormulasRaw){
+            itemFormulasRaw = raw;
+            itemFormulas = parseItemFormulas(raw);
+        }
+        return itemFormulas;
+    }
+
+    function parseItemFormulas(raw){
+        try {
+            let parsed = JSON.parse(raw ?? "{}");
             return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
         } catch (error) {
             console.error("[TornMarketFiller] Failed to load item formulas:", error);
@@ -1713,13 +1911,15 @@
         }
     }
 
-    function saveItemFormulas(){
-        localStorage.setItem(itemFormulasKey, JSON.stringify(itemFormulas));
+    function saveItemFormulas(formulas){
+        itemFormulas = formulas;
+        itemFormulasRaw = JSON.stringify(formulas);
+        localStorage.setItem(itemFormulasKey, itemFormulasRaw);
     }
 
     function itemFormulaOf(itemId){
         let id = parseInt(itemId, 10);
-        return isNaN(id) ? null : (itemFormulas[String(id)] ?? null);
+        return isNaN(id) ? null : (currentItemFormulas()[String(id)] ?? null);
     }
 
     function itemOwnPrice(itemId){
@@ -1733,7 +1933,7 @@
     }
 
     function itemOwnPrices(){
-        return Object.keys(itemFormulas).map(itemOwnPrice).filter(function(price){ return price != null; });
+        return Object.keys(currentItemFormulas()).map(itemOwnPrice).filter(function(price){ return price != null; });
     }
 
     // Resolve the formula to use for an item: its own formula if it has one, else a per-category override (matched on the item's
@@ -5449,13 +5649,22 @@
         if (!needsTornApiKey()){
             return;
         }
+        // The manager is still reading the saved key, and the Torn call waits for it.
+        if (checkExisting && !apiKeyLoaded){
+            return;
+        }
         if (!checkExisting || !hasUsableApiKey()){
             // Never pre-filled: a browser prompt shows its contents in plain text, and this
             // dialog is the one that ends up on screen when the script is being demonstrated.
             let userInput = prompt("Please enter a PUBLIC Api Key, it will be used to get current bazaar prices:", '');
-            if (userInput !== null && userInput.length == 16) {
-                setApiKey(userInput);
+            // A key pasted on a phone often brings a space or a line break along.
+            let typed = userInput == null ? '' : userInput.trim();
+            if (validApiKey(typed)) {
+                setApiKey(typed);
             } else {
+                if (userInput != null){
+                    showToast('That key was not saved: a Torn API key is 16 characters long.');
+                }
                 console.error("[TornMarketFiller] User cancelled the Api Key input.");
             }
         }
