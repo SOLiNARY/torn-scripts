@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Armoury Loan Button
 // @namespace    https://github.com/SOLiNARY
-// @version      0.8.0
+// @version      0.8.1
 // @description  Adds a chip to every organized crime role that needs an armoury item, showing the item, how many are free and whether the member already has one. The faction armoury tab then lists every role still missing its item with a Loan button on each, so one press loans the right item to the right member. Give it a limited API key and it reads the armoury and the crimes straight from Torn, so counts stay right without opening each armoury section. After an update, a "What's new" popup lists what changed.
 // @author       Ramin Quluzade, Silmaril [2665762]
 // @license      MIT License
@@ -12,6 +12,9 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.deleteValue
 // @grant        unsafeWindow
 // @run-at       document-end
 // ==/UserScript==
@@ -25,7 +28,7 @@
     // shows one panel, not eight. The DOM is the channel because userscript sandboxes cannot see
     // each other's globals, and it needs no grants beyond what each script already asks for.
 
-    const SCRIPT_VERSION = "0.8.0";  // keep in sync with @version above
+    const SCRIPT_VERSION = "0.8.1";  // keep in sync with @version above
     const WHATS_NEW_NAME = "Armoury Loan Button";
     const WHATS_NEW_KEY = "silmaril-armoury-loan-button-last-seen-version";
     // Newest release first. Every release above the version last seen is shown at once, so
@@ -985,7 +988,16 @@
         (typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler));
     const privateKeyStorage = !isPda && typeof GM_getValue === 'function' && typeof GM_setValue === 'function' &&
         typeof GM_deleteValue === 'function';
+    // Userscripts on Safari and Greasemonkey keep values only through the promise-based GM.*
+    // calls. Without this the key lasted for one page there.
+    const asyncKeyStorage = !isPda && !privateKeyStorage && typeof GM !== 'undefined' && GM != null &&
+        typeof GM.getValue === 'function' && typeof GM.setValue === 'function';
+    // A manager with no storage of its own keeps the key in the page, as before 0.7.1.
+    const pageKeyStorage = !isPda && !privateKeyStorage && !asyncKeyStorage;
+    // Set once a key is typed or forgotten here, so a late read of the saved one cannot undo it.
+    let apiKeyChosen = false;
     let apiKey = loadApiKey();
+    loadApiKeyFromAsyncStorage();
     // Why the last sync had nothing to show, so a missing key or a refused call reaches
     // the player instead of only the console.
     let apiNote = null;
@@ -1010,9 +1022,35 @@
                 if (key && key === legacy) GM_setValue(API_KEY_KEY, key);
             }
         } catch (e) { /* The key can still be used in this tab. */ }
-        try { localStorage.removeItem(API_KEY_KEY); } catch (e) { /* Storage may be blocked. */ }
+        // The page copy goes once it is in the manager; 'async' moves it once read.
+        if (privateKeyStorage || isPda) {
+            try { localStorage.removeItem(API_KEY_KEY); } catch (e) { /* Storage may be blocked. */ }
+        }
         if (validApiKey(key)) return key;
         return validApiKey(pdaApiKey) ? pdaApiKey : null;
+    }
+
+    // The chips read "Add API key" until this is done, then a scan puts the key to work.
+    async function loadApiKeyFromAsyncStorage() {
+        if (!asyncKeyStorage) return;
+        try {
+            const saved = await GM.getValue(API_KEY_KEY, null);
+            if (validApiKey(saved)) {
+                if (!apiKeyChosen) {
+                    apiKey = saved;
+                    scheduleScan();
+                }
+            } else if (validApiKey(apiKey) && !apiKeyChosen) {
+                await GM.setValue(API_KEY_KEY, apiKey);
+                localStorage.removeItem(API_KEY_KEY);
+            }
+        } catch (e) { /* The key loadApiKey found still works in this tab. */ }
+    }
+
+    function keyStorageWords() {
+        if (privateKeyStorage || asyncKeyStorage) return 'It is saved in private script storage.';
+        if (pageKeyStorage) return 'It is saved in this browser.';
+        return 'It is kept only in this tab.';
     }
 
     function promptForApiKey() {
@@ -1021,7 +1059,7 @@
         const keyIsSet = hasApiKey();
         const entered = prompt('Please enter a LIMITED Api Key. It is used to read your ' +
             'faction armoury and organized crimes. The key is only sent to api.torn.com. ' +
-            (privateKeyStorage ? 'It is saved in private script storage.' : 'It is kept only in this tab.') +
+            keyStorageWords() +
             (keyIsSet ? '\n\nLeave this blank to keep your key, or type REMOVE to forget it.' : ''), '');
         if (entered == null) return false;
         const trimmed = entered.trim();
@@ -1037,17 +1075,26 @@
             return false;
         }
         apiKey = trimmed;
+        apiKeyChosen = true;
         apiNote = null;
         apiRetryAt = 0;
         try {
             if (privateKeyStorage) GM_setValue(API_KEY_KEY, trimmed);
+            else if (asyncKeyStorage) Promise.resolve(GM.setValue(API_KEY_KEY, trimmed)).catch(function(){});
+            else if (pageKeyStorage) localStorage.setItem(API_KEY_KEY, trimmed);
         } catch (e) { /* The key stays available in memory for this tab. */ }
         return true;
     }
 
     function forgetApiKey() {
         apiKey = null;
+        apiKeyChosen = true;
         try { if (privateKeyStorage) GM_deleteValue(API_KEY_KEY); } catch (e) { /* Storage may be blocked. */ }
+        try {
+            if (asyncKeyStorage) {
+                Promise.resolve(typeof GM.deleteValue === 'function' ? GM.deleteValue(API_KEY_KEY) : GM.setValue(API_KEY_KEY, '')).catch(function(){});
+            }
+        } catch (e) { /* Storage may be blocked. */ }
         try {
             localStorage.removeItem(API_KEY_KEY);
         } catch (e) { /* ignore */ }

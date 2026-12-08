@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Quick Med Out
 // @namespace    https://github.com/SOLiNARY
-// @version      1.2.1
+// @version      1.2.2
 // @description  On the Items page, shows your hospital time and medical cooldown, works out which meds get you out of hospital for the least cooldown (faction armoury first), and uses the next one in one click. An optional API key keeps it up to date on its own. After an update, a "What's new" popup lists what changed.
 // @author       Ramin Quluzade, Silmaril [2665762]
 // @license      MIT
@@ -12,6 +12,9 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.deleteValue
 // @grant        unsafeWindow
 // @run-at       document-start
 // ==/UserScript==
@@ -25,7 +28,7 @@
     // shows one panel, not eight. The DOM is the channel because userscript sandboxes cannot see
     // each other's globals, and it needs no grants beyond what each script already asks for.
 
-    const SCRIPT_VERSION = "1.2.1";  // keep in sync with @version above
+    const SCRIPT_VERSION = "1.2.2";  // keep in sync with @version above
     const WHATS_NEW_NAME = "Quick Med Out";
     const WHATS_NEW_KEY = "silmaril-quick-med-out-last-seen-version";
     // Newest release first. Every release above the version last seen is shown at once, so
@@ -355,7 +358,20 @@
     const privateKeyStore = !validApiKey(pdaApiKey) && typeof PDA_httpGet !== 'function' &&
         !(typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler || '')) &&
         typeof GM_getValue === 'function' && typeof GM_setValue === 'function' && typeof GM_deleteValue === 'function';
+    const onPda = validApiKey(pdaApiKey) || typeof PDA_httpGet === 'function' ||
+        (typeof GM_info !== 'undefined' && /GMforPDA/i.test(GM_info?.scriptHandler || ''));
+    // Userscripts on Safari and Greasemonkey keep values only through the promise-based GM.*
+    // calls. Without this the key lasted for one page there.
+    const asyncKeyStore = !onPda && !privateKeyStore && typeof GM !== 'undefined' && GM != null &&
+        typeof GM.getValue === 'function' && typeof GM.setValue === 'function';
+    // A manager with no storage of its own keeps the key in the page, as before 1.2.1.
+    const pageKeyStore = !onPda && !privateKeyStore && !asyncKeyStore;
+    // Torn refused PDA's own key on this page. Not kept past the page: PDA keeps its key current.
+    let pdaKeyRefused = false;
+    // Set once a key is saved or forgotten here, so a late read of the saved one cannot undo it.
+    let apiKeyChosen = false;
     let apiKey = readApiKey();
+    const apiKeyLoading = readApiKeyFromAsyncStore();
 
     const state = {
         root: null,
@@ -398,7 +414,8 @@
         ensureStyle();
         buildPanel();
         render();
-        refreshStatus().then(function(){ return refreshStock(); });
+        // A saved key the manager is still reading is worth the wait.
+        apiKeyLoading.then(function(){ return refreshStatus(); }).then(function(){ return refreshStock(); });
         setInterval(tick, 1000);
         watchSidebar();
         schedulePoll();
@@ -435,7 +452,8 @@
         let injected = pdaApiKey;
         try {
             legacy = localStorage.getItem(API_KEY_KEY) || '';
-            localStorage.removeItem(API_KEY_KEY);
+            // The page copy goes once it is in the manager; 'async' moves it once read.
+            if (privateKeyStore || onPda) localStorage.removeItem(API_KEY_KEY);
             if (localStorage.getItem(API_KEY_KEY + '-disabled')) injected = '';
             if (legacy.startsWith('GMV2_')) legacy = JSON.parse(legacy.slice(5));
         } catch (error) { /* Page storage may be blocked. */ }
@@ -445,6 +463,19 @@
             if (privateKeyStore && validApiKey(legacy)) GM_setValue(API_KEY_KEY, legacy);
         } catch (error) { /* Without manager storage the key lasts for this page. */ }
         return validApiKey(legacy) ? legacy : injected;
+    }
+
+    async function readApiKeyFromAsyncStore() {
+        if (!asyncKeyStore) return;
+        try {
+            const saved = await GM.getValue(API_KEY_KEY, '');
+            if (validApiKey(saved)) {
+                if (!apiKeyChosen) apiKey = saved;
+            } else if (validApiKey(apiKey) && !apiKeyChosen) {
+                await GM.setValue(API_KEY_KEY, apiKey);
+                localStorage.removeItem(API_KEY_KEY);
+            }
+        } catch (error) { /* The key readApiKey found still works for this page. */ }
     }
 
     function validApiKey(key) {
@@ -461,18 +492,38 @@
 
     function setApiKey(key) {
         apiKey = key;
+        apiKeyChosen = true;
+        storeApiKey(key);
         try {
-            if (privateKeyStore) {
-                if (key) GM_setValue(API_KEY_KEY, key);
-                else GM_deleteValue(API_KEY_KEY);
-            }
-        } catch (error) { /* PDA keeps the key in memory. */ }
-        try {
-            localStorage.removeItem(API_KEY_KEY);
             // Remember an explicit opt-out even when PDA supplies a key at every startup.
             if (key) localStorage.removeItem(API_KEY_KEY + '-disabled');
             else localStorage.setItem(API_KEY_KEY + '-disabled', '1');
         } catch (error) { /* The choice still applies to this page. */ }
+    }
+
+    function storeApiKey(key) {
+        try {
+            if (privateKeyStore) {
+                if (key) GM_setValue(API_KEY_KEY, key);
+                else GM_deleteValue(API_KEY_KEY);
+            } else if (asyncKeyStore) {
+                Promise.resolve(key ? GM.setValue(API_KEY_KEY, key)
+                    : (typeof GM.deleteValue === 'function' ? GM.deleteValue(API_KEY_KEY) : GM.setValue(API_KEY_KEY, ''))).catch(function(){});
+            }
+        } catch (error) { /* PDA keeps the key in memory. */ }
+        try {
+            if (pageKeyStore && key) localStorage.setItem(API_KEY_KEY, key);
+            else localStorage.removeItem(API_KEY_KEY);
+        } catch (error) { /* The key still applies to this page. */ }
+    }
+
+    // Torn called the key wrong. A saved key is forgotten. PDA's own key is set aside for this
+    // page only: forgetting it for good left the panel without a key on every later page.
+    function refuseApiKey(key) {
+        apiKeyChosen = true;
+        if (key === pdaApiKey) pdaKeyRefused = true;
+        else storeApiKey('');
+        apiKey = validApiKey(pdaApiKey) && !pdaKeyRefused && !localStorage.getItem(API_KEY_KEY + '-disabled') ? pdaApiKey : '';
     }
 
     // Meds used through the panel, kept across reloads, so a count the API cached before them
@@ -681,6 +732,7 @@
         if (data && data.error) {
             const error = new Error(data.error.error || ('API error ' + data.error.code));
             error.code = data.error.code;
+            error.requestedKey = requestedKey;
             throw error;
         }
         return data;
@@ -691,7 +743,7 @@
     function noteApiFailure(error) {
         const code = error && error.code;
         if (code === 2) {
-            setApiKey('');
+            refuseApiKey(error.requestedKey);
             state.keyProblem = 'Torn did not accept your API key, so it was removed. Add it again in settings.';
         } else if (code === 16) {
             state.keyProblem = 'Your API key\'s access level is too low. A Minimal key is the least that works.';
