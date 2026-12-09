@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Market Filler
 // @namespace    https://github.com/SOLiNARY
-// @version      3.2.3
+// @version      3.2.4
 // @description  Adds a Fill button to every row when you list on the Item Market: one click sets the price and quantity. Price from listings (cheapest minus $1 by default), market value or live bazaars via weav3r.dev, with your own formula, a set price like =1, and min/max ranges. A popup shows the 5 cheapest listings; click one to undercut it. Quantity modes, per-category settings, per-item formulas from the ƒ by the star, favourites with Fill All. Open settings with the cog on the Fill All bar or by holding Fill for 2s. A small chart icon by the star opens item analytics: item-market and bazaar listings on one price ladder (or just one of them), what each keeps after the market fee, whether a bazaar would pay more, where your price lands, stack sizes, and what your formula picked.
 // @author       Silmaril [2665762]
 // @license      MIT License
@@ -26,7 +26,7 @@
     'use strict';
 
     // Keep in sync with @version above — it keys the "What's new" popup.
-    const SCRIPT_VERSION = "3.2.3";
+    const SCRIPT_VERSION = "3.2.4";
 
     const itemUrl = "https://api.torn.com/torn/{itemId}?selections=items&key={apiKey}&comment=MarketFiller";
     const marketUrl = "https://api.torn.com/v2/market/{itemId}?selections=itemMarket&comment=MarketFiller";
@@ -129,7 +129,7 @@
     GM_addStyle(`.tmf-changelog-release{margin:0 0 14px}.tmf-changelog-release:last-of-type{margin-bottom:0}.tmf-changelog-ver{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}.tmf-changelog-ver b{color:#fff;font-size:13px}.tmf-changelog-date{color:#8a8a8a;font-size:11px;margin-left:auto}.tmf-changelog-badge{background:#2e7d32;color:#fff;border-radius:10px;padding:1px 7px;font-size:10px;text-transform:uppercase;letter-spacing:.04em}.tmf-changelog-items{margin:0;padding-left:18px;color:#cfcfcf}.tmf-changelog-items li{margin:0 0 5px}.tmf-changelog-items code{background:#000;padding:1px 4px;border-radius:3px;color:#cfc}`);
 
     GM_addStyle(`.tmf-settings-overlay [hidden]{display:none!important}.tmf-settings-overlay .tmf-modal code{background:#000;padding:1px 4px;border-radius:3px;color:#cfc;font-family:Consolas,Menlo,monospace;font-size:12px}.tmf-help-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin:0 0 8px;padding:6px 8px;background:#262626;border:1px solid #3a3a3a;border-radius:6px}.tmf-help-bar button,.tmf-wiz button,.tmf-sheet button{font-family:inherit;line-height:1.3;text-transform:none;box-shadow:none;height:auto;min-width:0;margin:0;cursor:pointer}.tmf-help-switch{display:inline-flex;align-items:center;gap:8px;background:none;border:0;padding:2px 0;color:#e6e6e6;font-size:12.5px}.tmf-help-track{position:relative;width:30px;height:17px;border-radius:9px;background:#555;flex:none;transition:background .15s}.tmf-help-track:after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#ddd;transition:transform .15s}.tmf-help-switch[aria-checked="true"] .tmf-help-track{background:#2e7d32}.tmf-help-switch[aria-checked="true"] .tmf-help-track:after{transform:translateX(13px);background:#fff}.tmf-help-write{background:#333;border:1px solid #666;color:#eee;border-radius:5px;padding:5px 10px;font-size:12px}.tmf-help-write:hover{border-color:#999}.tmf-help-write[aria-expanded="true"]{border-color:#b5d56a;color:#fff}.tmf-wiz{margin:0 0 8px;border:1px solid #b5d56a;border-radius:6px;background:#262626;padding:8px 10px 10px;display:grid;gap:8px}.tmf-wiz-h{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:bold;color:#fff;font-size:12.5px}.tmf-wiz-h small{font-weight:normal;color:#9a9a9a;font-size:11px;margin-left:6px}.tmf-wiz-close{cursor:pointer;color:#bbb;font-size:20px;line-height:1}.tmf-wiz-qs{display:grid;gap:8px}.tmf-wiz-q{display:grid;gap:4px}.tmf-wiz-q>span{font-size:11.5px;color:#cfcfcf}.tmf-wiz-seg{display:flex;flex-wrap:wrap;gap:4px}.tmf-wiz-seg button{background:#333;border:1px solid #555;color:#ddd;border-radius:5px;padding:4px 8px;font-size:11.5px}.tmf-wiz-seg button:hover{border-color:#888}.tmf-wiz-seg button[aria-pressed="true"]{background:#2e7d32;border-color:#2e7d32;color:#fff}.tmf-wiz-out{display:grid;gap:5px;border-top:1px solid #333;padding-top:8px}.tmf-wiz-f{overflow-wrap:anywhere}.tmf-settings-overlay .tmf-wiz-f code{font-size:12.5px}.tmf-wiz-say{font-size:11.5px;color:#e6e6e6}.tmf-wiz-say b,.tmf-live-say b,.tmf-sheet-tried b{color:#b5d56a}.tmf-wiz-use{justify-self:start;background:#2e7d32;border:1px solid #2e7d32;color:#fff;border-radius:5px;padding:5px 12px;font-size:12px}.tmf-sheet{margin:0 0 4px;border:1px solid #3a3a3a;border-radius:6px;padding:6px 10px}.tmf-sheet>summary{cursor:pointer;font-weight:bold;color:#cfcfcf;font-size:12.5px;padding:2px 0}.tmf-sheet[open]>summary{margin-bottom:4px}.tmf-anat{display:flex;gap:6px;justify-content:center;margin:8px 0 4px;flex-wrap:wrap}.tmf-anat-part{display:grid;justify-items:center;gap:4px}.tmf-settings-overlay .tmf-anat-part code{font-size:17px;padding:3px 8px}.tmf-anat-brace{display:block;width:100%;height:7px;border:1px solid #9a9a9a;border-top:0;border-radius:0 0 4px 4px;box-sizing:border-box}.tmf-anat-part span{font-size:10.5px;color:#cfcfcf;text-align:center;max-width:150px;line-height:1.3}.tmf-anat-note{font-size:11px;color:#9a9a9a;text-align:center;margin:0 0 8px}.tmf-sheet-tabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid #444;margin-bottom:4px}.tmf-sheet-tabs button{background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:5px 9px;font-size:12px;color:#aaa;border-radius:0}.tmf-sheet-tabs button:hover{color:#ddd}.tmf-sheet-tabs button[aria-selected="true"]{color:#fff;border-bottom-color:#b5d56a}.tmf-sheet-hint{font-size:10.5px;color:#9a9a9a;margin:4px 0 2px}.tmf-sheet-hint b{color:#cfcfcf;font-weight:normal}.tmf-sheet-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px;align-items:baseline;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-bottom:1px solid #2c2c2c;border-radius:0;padding:6px 4px;color:#e6e6e6;font-size:11.5px}.tmf-sheet-row:hover{background:#2a2a2a}.tmf-sheet-row code{overflow-wrap:anywhere}.tmf-sheet-row--wide{grid-template-columns:minmax(0,1fr)}.tmf-sheet-row--on{background:#2a2f1e;box-shadow:inset 3px 0 0 #b5d56a}.tmf-sheet-note{font-size:10.5px;color:#9a9a9a;margin:6px 0 0}.tmf-sheet-tried{margin-top:6px;font-size:11.5px;color:#e6e6e6;line-height:1.45}.tmf-sheet-tried:empty{display:none}.tmf-live{margin-top:6px;background:#262626;border:1px solid #3a3a3a;border-radius:6px;padding:8px 10px;display:grid;gap:6px;font-size:12px;line-height:1.4;text-align:left}.tmf-modal-cats .tmf-live{margin:0 0 6px}.tmf-live-h{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:#9a9a9a;text-transform:uppercase;letter-spacing:.5px;font-weight:bold}.tmf-live-h span:last-child{text-transform:none;letter-spacing:0;font-weight:normal;text-align:right}.tmf-live-say{font-size:12.5px;color:#fff}.tmf-live-muted{font-size:11px;color:#9a9a9a}.tmf-live-foot{font-size:10.5px;color:#9a9a9a;border-top:1px solid #333;padding-top:5px}.tmf-live-err{padding:7px 9px;border-radius:5px;background:#3a1f1f;border:1px solid #a34;color:#ffb3b3;font-size:12px}.tmf-live-steps{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;font-size:11.5px;margin:0}.tmf-live-steps dt{color:#9a9a9a;margin:0;font-weight:normal}.tmf-live-steps dd{margin:0;color:#e6e6e6;min-width:0}.tmf-live-steps b{color:#fff}.tmf-live-steps b.tmf-live-win{color:#b5d56a;font-size:13px}.tmf-live-tree{display:grid;gap:2px;font-size:11.5px}.tmf-live-tr{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;padding:3px 6px;border-radius:4px}.tmf-live-tr .p{font-weight:bold;color:#fff;white-space:nowrap}.tmf-live-tr .w{flex:1 1 100%;color:#9a9a9a;font-size:10.5px}.tmf-live-tr .op{color:#9a9a9a;font-family:monospace}.tmf-live-tr--win{background:#2a2f1e;box-shadow:inset 3px 0 0 #8fd08f}.tmf-live-tr--win .p{color:#b5d56a}.tmf-live-lad-h{font-size:10.5px;color:#bbb;text-transform:uppercase;letter-spacing:.5px;font-weight:bold}.tmf-live-lad{border-top:1px solid #333;font-size:11.5px}.tmf-live-lr{display:flex;gap:8px;align-items:center;padding:2px 6px;border-bottom:1px solid #2c2c2c;min-height:22px;box-sizing:border-box}.tmf-live-lr .p{width:78px;text-align:right;flex:none}.tmf-live-lr .q{width:52px;text-align:right;color:#bbb;flex:none}.tmf-live-lr .n{flex:1;min-width:0;color:#9a9a9a;font-size:10.5px}.tmf-live-lr--dim .p,.tmf-live-lr--dim .q{color:#777}.tmf-live-lr--pick{background:#24301c}.tmf-live-lr--pick .n{color:#b5d56a}.tmf-live-lr--you{background:#3a3414;border:1px solid #c9a227;border-radius:5px;color:#fff}.tmf-live-lr--you .n{color:#fff}.tmf-live-lr--gap{color:#777;font-size:10.5px;justify-content:center;min-height:18px}`);
-    GM_addStyle(`.tmf-own{cursor:pointer;position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:16px;margin-right:2px;color:#888;font:italic bold 14px/1 Georgia,"Times New Roman",serif;align-self:center;user-select:none;-webkit-user-select:none;z-index:99999}.tmf-own:hover{color:#fff}.tmf-own--on,.tmf-own--on:hover{color:#8fd08f}.tmf-own--on:after{content:"";position:absolute;top:-1px;right:-1px;width:5px;height:5px;border-radius:50%;background:#8fd08f;pointer-events:none}.tmf-own-box{position:absolute;z-index:2147482000;width:290px;max-width:calc(100vw - 16px);box-sizing:border-box;background:#1f1f1f;color:#e6e6e6;border:1px solid #888;border-radius:8px;box-shadow:0 8px 26px rgba(0,0,0,.8);padding:9px 11px 10px;font:12px/1.45 Arial,Helvetica,sans-serif;text-align:left}.tmf-own-box:before{content:"";position:absolute;top:-6px;left:var(--tmf-own-arrow,24px);width:10px;height:10px;background:#1f1f1f;border-left:1px solid #888;border-top:1px solid #888;transform:rotate(45deg)}.tmf-own-box [hidden]{display:none!important}.tmf-own-t{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:bold;color:#fff;font-size:12.5px;margin-bottom:6px}.tmf-own-t span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tmf-own-x{cursor:pointer;color:#bbb;font-size:20px;line-height:1;font-weight:normal;flex:none}.tmf-own-x:hover{color:#fff}.tmf-own-two{display:grid;grid-template-columns:minmax(0,1fr) 86px;gap:6px}.tmf-own-two label{display:block;margin:0;font-size:10px;font-weight:normal;color:#9a9a9a}.tmf-own-two input{display:block;width:100%;box-sizing:border-box;margin:2px 0 0;padding:6px 8px;height:auto;border-radius:5px;border:1px solid #666;background:#111;color:#eee;font:13px Consolas,Menlo,monospace}.tmf-own-two input::placeholder{color:#666}.tmf-own-two input.tmf-own-bad{border-color:#ff6b6b;box-shadow:0 0 0 1px rgba(255,107,107,.45)}.tmf-own-from{margin-top:5px;font-size:10.5px;color:#9a9a9a;line-height:1.4}.tmf-own-from code{background:#000;padding:1px 4px;border-radius:3px;color:#cfc;font:10.5px Consolas,Menlo,monospace}.tmf-own-err{margin-top:6px;padding:6px 8px;border-radius:5px;background:#3a1f1f;border:1px solid #a34;color:#ffb3b3;font-size:11px}.tmf-own-acts{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}.tmf-own-acts button{cursor:pointer;padding:5px 12px;border-radius:5px;border:1px solid #666;background:#333;color:#eee;font:12px/1.3 Arial,Helvetica,sans-serif;height:auto;min-width:0;margin:0;box-shadow:none;text-transform:none}.tmf-own-acts .tmf-own-save{background:#2e7d32;border-color:#2e7d32;color:#fff}`);
+    GM_addStyle(`.tmf-own{cursor:pointer;position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:16px;margin-right:2px;color:#888;font:italic bold 14px/1 Georgia,"Times New Roman",serif;align-self:center;user-select:none;-webkit-user-select:none;z-index:99999}.tmf-own:hover{color:#fff}.tmf-own--on,.tmf-own--on:hover{color:#8fd08f}.tmf-own--on:after{content:"";position:absolute;top:-1px;right:-1px;width:5px;height:5px;border-radius:50%;background:#8fd08f;pointer-events:none}.tmf-own-box{position:absolute;z-index:2147482000;width:290px;max-width:calc(100vw - 16px);box-sizing:border-box;background:#1f1f1f;color:#e6e6e6;border:1px solid #888;border-radius:8px;box-shadow:0 8px 26px rgba(0,0,0,.8);padding:9px 11px 10px;font:12px/1.45 Arial,Helvetica,sans-serif;text-align:left}.tmf-own-box:before{content:"";position:absolute;top:-6px;left:var(--tmf-own-arrow,24px);width:10px;height:10px;background:#1f1f1f;border-left:1px solid #888;border-top:1px solid #888;transform:rotate(45deg)}.tmf-own-box [hidden]{display:none!important}.tmf-own-t{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:bold;color:#fff;font-size:12.5px;margin-bottom:6px}.tmf-own-t span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tmf-own-x{cursor:pointer;color:#bbb;font-size:20px;line-height:1;font-weight:normal;flex:none}.tmf-own-x:hover{color:#fff}.tmf-own-two{display:grid;grid-template-columns:minmax(0,1fr) 86px;gap:6px}.tmf-own-two label{display:block;margin:0;font-size:10px;font-weight:normal;color:#9a9a9a}.tmf-own-two input{display:block;width:100%;box-sizing:border-box;margin:2px 0 0;padding:6px 8px;height:auto;border-radius:5px;border:1px solid #666;background:#111;color:#eee;font:13px Consolas,Menlo,monospace}.tmf-own-two input::placeholder{color:#666}.tmf-own-two input.tmf-own-bad{border-color:#ff6b6b;box-shadow:0 0 0 1px rgba(255,107,107,.45)}.tmf-own-from{margin-top:5px;font-size:10.5px;color:#9a9a9a;line-height:1.4}.tmf-own-from code{background:#000;padding:1px 4px;border-radius:3px;color:#cfc;font:10.5px Consolas,Menlo,monospace}.tmf-own-err{margin-top:6px;padding:6px 8px;border-radius:5px;background:#3a1f1f;border:1px solid #a34;color:#ffb3b3;font-size:11px}.tmf-own-err--flash{animation:tmf-own-flash .6s ease-out}@keyframes tmf-own-flash{0%,45%{background:#7a2626;border-color:#ff6b6b;color:#fff}}.tmf-own-acts{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}.tmf-own-acts button{cursor:pointer;padding:5px 12px;border-radius:5px;border:1px solid #666;background:#333;color:#eee;font:12px/1.3 Arial,Helvetica,sans-serif;height:auto;min-width:0;margin:0;box-shadow:none;text-transform:none}.tmf-own-acts .tmf-own-save{background:#2e7d32;border-color:#2e7d32;color:#fff}`);
 
     // On a phone the three icons become a strip along the bottom of the item picture, so the name
     // gets the room they took. The row is their positioning box, and its picture starts 1px in
@@ -147,6 +147,16 @@
     // Write every line for a player, not a developer: one short sentence, plain words,
     // what changed for them rather than what changed in the code.
     const CHANGELOG = [
+        {
+            version: "3.2.4",
+            date: "2026-12-09",
+            silent: true,
+            changes: [
+                'When your browser has no room left to save an item&rsquo;s ƒ formula, it still works on the page and a note says so, instead of Save doing nothing.',
+                'A minus sign or dash from a phone keyboard or copied text now counts as a plain -, so the ƒ box no longer refuses it.',
+                'A mistake in the ƒ box flashes each time you tap Save, and the phone keyboard no longer pops back up over it.'
+            ]
+        },
         {
             version: "3.2.3",
             date: "2026-12-08",
@@ -735,6 +745,7 @@
             ' A set price starts with =, so <code>=1</code> is exactly $1.';
         document.body.appendChild(box);
         ownFormulaBox = { box: box, icon: icon, itemId: itemId, price: priceInput.value, quantity: qtyInput.value };
+        ownFormulaTouch = window.matchMedia != null && window.matchMedia('(pointer: coarse)').matches;
         placeOwnFormula();
 
         box.querySelector('.tmf-own-x').addEventListener('click', closeOwnFormula);
@@ -786,8 +797,13 @@
     // closing the box then threw the formula away. The tap is taken on pointerup, which comes
     // before the click, so a tap on Fill saves the formula first and then fills with it.
     let ownFormulaTap = null;
+    // The box is used with a finger or pen (rather than a mouse): see showOwnFormulaProblem.
+    let ownFormulaTouch = false;
 
     function ownFormulaPointerDown(event){
+        if (event.pointerType){
+            ownFormulaTouch = event.pointerType === 'touch' || event.pointerType === 'pen';
+        }
         ownFormulaTap = ownFormulaBox != null && !ownFormulaBox.box.contains(event.target) && !ownFormulaBox.icon.contains(event.target)
             ? { id: event.pointerId, x: event.clientX, y: event.clientY }
             : null;
@@ -844,43 +860,80 @@
         let itemId = ownFormulaBox.itemId;
         let priceInput = box.querySelector('.tmf-own-price');
         let qtyInput = box.querySelector('.tmf-own-qty');
-        let price = priceInput.value.trim();
-        let quantity = qtyInput.value.trim();
-        let err = box.querySelector('.tmf-own-err');
         priceInput.classList.remove('tmf-own-bad');
         qtyInput.classList.remove('tmf-own-bad');
-        let problem = price === '' ? null : settingProblem(price);
-        if (problem != null){
-            priceInput.classList.add('tmf-own-bad');
-            err.textContent = 'Price: ' + problem;
-            err.hidden = false;
-            // Back to the box, which a tap outside may have left: fix it, or Esc to drop it.
-            priceInput.focus();
+        // Save never fails without a word. An error here used to leave the box open and say
+        // nothing, so Save and taps outside seemed to do nothing at all.
+        try {
+            let price = plainFormulaText(priceInput.value);
+            let quantity = plainFormulaText(qtyInput.value);
+            let problem = price === '' ? null : settingProblem(price);
+            if (problem != null){
+                showOwnFormulaProblem(priceInput, 'Price: ' + problem);
+                return;
+            }
+            if (quantity !== '' && !isKnownQuantityMode(quantity)){
+                showOwnFormulaProblem(qtyInput, 'Quantity: use max, max-1, a plain number, or skip.');
+                return;
+            }
+            let key = String(parseInt(itemId, 10));
+            let formulas = currentItemFormulas();
+            if (price === '' && quantity === ''){
+                delete formulas[key];
+            } else {
+                formulas[key] = {};
+                if (price !== ''){
+                    formulas[key].price = price;
+                }
+                if (quantity !== ''){
+                    formulas[key].quantity = quantity;
+                }
+            }
+            let stored = saveItemFormulas(formulas);
+            renderOwnFormulaIcons(itemId);
+            closeOwnFormula();
+            if (stored !== true){
+                showToast(stored === 'full'
+                    ? 'This formula works on this page only: your browser has no room left to save it for torn.com, so it is gone after a refresh.'
+                    : 'This formula works on this page only: your browser would not save it, so it is gone after a refresh.', 9000);
+            }
+        } catch (error) {
+            console.error('[TornMarketFiller] Could not save the item formula:', error);
+            showOwnFormulaProblem(null, 'Not saved (' + (error && error.message ? error.message : String(error)) + '). Try again, or \u00D7 to close.');
+        }
+    }
+
+    // Says what is wrong just above Save, and flashes it, so a second Save on the same mistake
+    // is seen to do something. A mouse or keyboard goes back to the field to fix it (or Esc). A
+    // finger does not: a phone keyboard would come back up over the message.
+    function showOwnFormulaProblem(input, message){
+        if (ownFormulaBox == null){
             return;
         }
-        if (quantity !== '' && !isKnownQuantityMode(quantity)){
-            qtyInput.classList.add('tmf-own-bad');
-            err.textContent = 'Quantity: use max, max-1, a plain number, or skip.';
-            err.hidden = false;
-            qtyInput.focus();
-            return;
+        let err = ownFormulaBox.box.querySelector('.tmf-own-err');
+        if (input != null){
+            input.classList.add('tmf-own-bad');
         }
-        let key = String(parseInt(itemId, 10));
-        let formulas = currentItemFormulas();
-        if (price === '' && quantity === ''){
-            delete formulas[key];
-        } else {
-            formulas[key] = {};
-            if (price !== ''){
-                formulas[key].price = price;
-            }
-            if (quantity !== ''){
-                formulas[key].quantity = quantity;
-            }
+        err.textContent = message;
+        err.hidden = false;
+        err.classList.remove('tmf-own-err--flash');
+        void err.offsetWidth;
+        err.classList.add('tmf-own-err--flash');
+        if (input != null && !ownFormulaTouch){
+            input.focus();
+        } else if (typeof err.scrollIntoView === 'function'){
+            err.scrollIntoView({ block: 'nearest' });
         }
-        saveItemFormulas(formulas);
-        renderOwnFormulaIcons(itemId);
-        closeOwnFormula();
+    }
+
+    // Phone keyboards and copied text bring look-alikes the formula reader would refuse: a minus
+    // sign or a dash for -, a no-break space, an invisible joiner. They count as what they look like.
+    function plainFormulaText(text){
+        return String(text ?? '')
+            .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+            .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+            .replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
+            .trim();
     }
 
     function getRowItemId(wrapperParent){
@@ -1911,10 +1964,48 @@
         }
     }
 
+    // Returns true once stored. When the browser will not store them ('full' when torn.com has
+    // no room left, else 'refused'), they still count on this page: itemFormulasRaw keeps the
+    // text that is still in storage, so currentItemFormulas() goes on using this page's copy.
     function saveItemFormulas(formulas){
+        let text = JSON.stringify(formulas);
+        let stored = writeItemFormulas(text);
         itemFormulas = formulas;
-        itemFormulasRaw = JSON.stringify(formulas);
-        localStorage.setItem(itemFormulasKey, itemFormulasRaw);
+        if (stored === true){
+            itemFormulasRaw = text;
+        } else {
+            try {
+                itemFormulasRaw = localStorage.getItem(itemFormulasKey);
+            } catch (error) {
+                // Unreadable: currentItemFormulas() keeps this page's copy anyway.
+            }
+        }
+        return stored;
+    }
+
+    function writeItemFormulas(text){
+        try {
+            localStorage.setItem(itemFormulasKey, text);
+            return true;
+        } catch (error) {
+            if (!isStorageFull(error)){
+                console.error('[TornMarketFiller] The browser would not store item formulas:', error);
+                return 'refused';
+            }
+        }
+        // Full: the stored copy of the item categories can be fetched again, so it makes room.
+        try {
+            localStorage.removeItem(itemCategoryCacheKey);
+            localStorage.setItem(itemFormulasKey, text);
+            return true;
+        } catch (error) {
+            console.error('[TornMarketFiller] No room left to store item formulas:', error);
+            return isStorageFull(error) ? 'full' : 'refused';
+        }
+    }
+
+    function isStorageFull(error){
+        return error != null && (error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error.code === 22 || error.code === 1014);
     }
 
     function itemFormulaOf(itemId){
@@ -2406,6 +2497,17 @@
         }
     }
 
+    // Where the prices popup sits is only a nicety: a browser with no room left to store it for
+    // torn.com must not stop Fill, so it is then kept for this page only.
+    function storePopupOffset(){
+        try {
+            localStorage.setItem("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
+            localStorage.setItem("silmaril-torn-market-filler-popup-offset-y", popupOffsetY);
+        } catch (error) {
+            // Kept in popupOffsetX/Y for this page.
+        }
+    }
+
     // showPopup=false is the auto-fill path: no prices popup, no input changes on
     // API errors. Returns "ok" | "rate-limited" | "invalid-key" | "error".
     async function performFill(target, itemId, showPopup){
@@ -2416,7 +2518,7 @@
             if (popupOffsetX === 0) {
                 const rect = target.getBoundingClientRect();
                 popupOffsetX = Math.max(10, rect.left - 300);
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
+                storePopupOffset();
             }
 
             let left = popupOffsetX;
@@ -2457,8 +2559,7 @@
             if (clamped) {
                 popupOffsetX = left;
                 popupOffsetY = top;
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-y", popupOffsetY);
+                storePopupOffset();
             }
         }
 
@@ -2612,8 +2713,7 @@
             if (isDragging) {
                 popupOffsetX = popup.offsetLeft;
                 popupOffsetY = popup.offsetTop;
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-y", popupOffsetY);
+                storePopupOffset();
             }
             isDragging = false;
         });
@@ -2639,8 +2739,7 @@
             if (isDragging) {
                 popupOffsetX = popup.offsetLeft;
                 popupOffsetY = popup.offsetTop;
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
-                localStorage.setItem("silmaril-torn-market-filler-popup-offset-y", popupOffsetY);
+                storePopupOffset();
             }
             isDragging = false;
         });
@@ -3044,7 +3143,7 @@
         }
     }
 
-    function showToast(message){
+    function showToast(message, duration = 4000){
         let toast = document.querySelector('.tmf-toast');
         if (toast == null){
             toast = document.createElement('div');
@@ -3059,7 +3158,7 @@
         clearTimeout(toastTimer);
         toastTimer = setTimeout(function(){
             toast.classList.remove('tmf-toast--visible');
-        }, 4000);
+        }, duration);
     }
 
     function startAutoFill(){
