@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Market Filler
 // @namespace    https://github.com/SOLiNARY
-// @version      3.2.4
+// @version      3.2.5
 // @description  Adds a Fill button to every row when you list on the Item Market: one click sets the price and quantity. Price from listings (cheapest minus $1 by default), market value or live bazaars via weav3r.dev, with your own formula, a set price like =1, and min/max ranges. A popup shows the 5 cheapest listings; click one to undercut it. Quantity modes, per-category settings, per-item formulas from the ƒ by the star, favourites with Fill All. Open settings with the cog on the Fill All bar or by holding Fill for 2s. A small chart icon by the star opens item analytics: item-market and bazaar listings on one price ladder (or just one of them), what each keeps after the market fee, whether a bazaar would pay more, where your price lands, stack sizes, and what your formula picked.
 // @author       Silmaril [2665762]
 // @license      MIT License
@@ -26,7 +26,7 @@
     'use strict';
 
     // Keep in sync with @version above — it keys the "What's new" popup.
-    const SCRIPT_VERSION = "3.2.4";
+    const SCRIPT_VERSION = "3.2.5";
 
     const itemUrl = "https://api.torn.com/torn/{itemId}?selections=items&key={apiKey}&comment=MarketFiller";
     const marketUrl = "https://api.torn.com/v2/market/{itemId}?selections=itemMarket&comment=MarketFiller";
@@ -81,12 +81,27 @@
     let weav3rAllCache = null;
     let lastWeav3rNoticeTs = 0;
     let lastTornNoticeTs = 0;
-    let showPricesPopup = localStorage.getItem("silmaril-torn-market-filler-show-prices-popup") ?? '1';
+    // What this script remembers goes in localStorage, which Torn and every script on torn.com
+    // share: about 5 MB, and on Torn PDA it also holds what the other scripts save for themselves.
+    // Once that is full a save is refused, so what does not fit is kept in IndexedDB instead, which
+    // has a far larger limit of its own. Both fillers use the same database. `replaces` is what
+    // localStorage held at the time: when it holds something else, a later save did fit there, in
+    // this tab or another, and that one counts.
+    const overflowDbName = 'silmaril-torn-fillers';
+    const overflowStoreName = 'settings';
+    // A browser that never answers must not stop the script from starting.
+    const OVERFLOW_WAIT_MS = 1000;
+    let overflow = new Map();
+    // localStorage tells other tabs about a save by itself (the 'storage' event), IndexedDB does not.
+    const overflowChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(overflowDbName) : null;
+    await Promise.race([loadOverflow(), sleep(OVERFLOW_WAIT_MS)]);
+
+    let showPricesPopup = readSetting("silmaril-torn-market-filler-show-prices-popup") ?? '1';
     showPricesPopup = Boolean(parseInt(showPricesPopup));
-    let priceDeltaRaw = localStorage.getItem("silmaril-torn-market-filler-price-delta") ?? localStorage.getItem("silmaril-torn-bazaar-filler-price-delta") ?? '-1[0]';
+    let priceDeltaRaw = readSetting("silmaril-torn-market-filler-price-delta") ?? readSetting("silmaril-torn-bazaar-filler-price-delta") ?? '-1[0]';
     // How many units to list per item: "max" (all of them), "max-N" (keep N back), a fixed
     // number, or "skip"/"0" to never list. Defaults to "max" — the behaviour before this existed.
-    let quantityModeRaw = localStorage.getItem("silmaril-torn-market-filler-quantity-mode") ?? 'max';
+    let quantityModeRaw = readSetting("silmaril-torn-market-filler-quantity-mode") ?? 'max';
     const legacyApiKeyName = 'silmaril-torn-bazaar-filler-apikey';
     const pdaKeyDisabled = 'silmaril-torn-market-filler-disable-pda-key';
     const pdaApiKey = '###PDA-APIKEY###';
@@ -147,6 +162,14 @@
     // Write every line for a player, not a developer: one short sentence, plain words,
     // what changed for them rather than what changed in the code.
     const CHANGELOG = [
+        {
+            version: "3.2.5",
+            date: "2027-01-01",
+            silent: true,
+            changes: [
+                'Item ƒ formulas, favourites and settings are now saved even when your browser has no room left for torn.com, instead of working on that page only.'
+            ]
+        },
         {
             version: "3.2.4",
             date: "2026-12-09",
@@ -379,11 +402,14 @@
     // Another tab saved a formula: the ƒ icons here show it straight away.
     window.addEventListener('storage', function(event){
         if (event.key === itemFormulasKey || event.key === null){
-            document.querySelectorAll('.tmf-own[data-tmf-item-id]').forEach(function(icon){
-                renderOwnFormulaIcon(icon, icon.dataset.tmfItemId);
-            });
+            renderAllOwnFormulaIcons();
         }
     });
+    if (overflowChannel != null){
+        overflowChannel.onmessage = function(){
+            loadOverflow().then(renderAllOwnFormulaIcons);
+        };
+    }
 
     // Which of the script's extra row controls show. All of them do until the Display tab in
     // settings turns one off. A class on <html> hides it, so rows added later follow too.
@@ -399,7 +425,7 @@
 
     function loadDisplay(){
         try {
-            const saved = JSON.parse(localStorage.getItem(displayKey) ?? '{}');
+            const saved = JSON.parse(readSetting(displayKey) ?? '{}');
             return saved != null && typeof saved === 'object' ? saved : {};
         } catch (e) {
             return {};
@@ -443,8 +469,8 @@
     let fillAllState = loadFillAllState();
 
     let popupRequest = 0;
-    let popupOffsetX = parseFloat(localStorage.getItem("silmaril-torn-market-filler-popup-offset-x")) || 0;
-    let popupOffsetY = parseFloat(localStorage.getItem("silmaril-torn-market-filler-popup-offset-y")) || 100;
+    let popupOffsetX = parseFloat(readSetting("silmaril-torn-market-filler-popup-offset-x")) || 0;
+    let popupOffsetY = parseFloat(readSetting("silmaril-torn-market-filler-popup-offset-y")) || 100;
     let isDragging = false;
     let dragStartX = 0, dragStartY = 0;
     const marketTaxFactor = 1 - getCurrentMarketTax();
@@ -696,6 +722,12 @@
             : 'Give this item its own formula, ahead of its category and the default';
     }
 
+    function renderAllOwnFormulaIcons(){
+        document.querySelectorAll('.tmf-own[data-tmf-item-id]').forEach(function(icon){
+            renderOwnFormulaIcon(icon, icon.dataset.tmfItemId);
+        });
+    }
+
     function renderOwnFormulaIcons(itemId){
         document.querySelectorAll('.tmf-own[data-tmf-item-id="' + parseInt(itemId, 10) + '"]').forEach(function(icon){
             renderOwnFormulaIcon(icon, itemId);
@@ -715,6 +747,8 @@
 
     function openOwnFormula(itemId, icon, row){
         closeOwnFormula();
+        // Formulas another tab kept there are read before this one saves over them.
+        loadOverflow();
         let cached = getCachedCategory(parseInt(itemId, 10));
         let category = cached != null ? cached.type : null;
         let key = category == null ? null : String(category).trim().toLowerCase();
@@ -889,14 +923,9 @@
                     formulas[key].quantity = quantity;
                 }
             }
-            let stored = saveItemFormulas(formulas);
+            saveItemFormulas(formulas);
             renderOwnFormulaIcons(itemId);
             closeOwnFormula();
-            if (stored !== true){
-                showToast(stored === 'full'
-                    ? 'This formula works on this page only: your browser has no room left to save it for torn.com, so it is gone after a refresh.'
-                    : 'This formula works on this page only: your browser would not save it, so it is gone after a refresh.', 9000);
-            }
         } catch (error) {
             console.error('[TornMarketFiller] Could not save the item formula:', error);
             showOwnFormulaProblem(null, 'Not saved (' + (error && error.message ? error.message : String(error)) + '). Try again, or \u00D7 to close.');
@@ -1657,10 +1686,10 @@
         apiKey = value;
         apiKeyChosen = true;
         if (value){
-            localStorage.removeItem(pdaKeyDisabled);
+            removeSetting(pdaKeyDisabled);
         } else {
             // Forgotten in Settings: PDA's own key is set aside too, until a key is typed.
-            localStorage.setItem(pdaKeyDisabled, '1');
+            saveSetting(pdaKeyDisabled, '1');
         }
         storeApiKey(value);
     }
@@ -1705,7 +1734,7 @@
     }
 
     function pdaKeyUsable(){
-        return validApiKey(pdaApiKey) && !pdaKeyRefused && !localStorage.getItem(pdaKeyDisabled);
+        return validApiKey(pdaApiKey) && !pdaKeyRefused && !readSetting(pdaKeyDisabled);
     }
 
     // A bazaar-only setup never calls Torn, so it must never be asked for a key, and nor does a
@@ -1941,12 +1970,7 @@
     }
 
     function currentItemFormulas(){
-        let raw;
-        try {
-            raw = localStorage.getItem(itemFormulasKey);
-        } catch (error) {
-            return itemFormulas;
-        }
+        let raw = readSetting(itemFormulasKey);
         if (raw !== itemFormulasRaw){
             itemFormulasRaw = raw;
             itemFormulas = parseItemFormulas(raw);
@@ -1964,48 +1988,159 @@
         }
     }
 
-    // Returns true once stored. When the browser will not store them ('full' when torn.com has
-    // no room left, else 'refused'), they still count on this page: itemFormulasRaw keeps the
-    // text that is still in storage, so currentItemFormulas() goes on using this page's copy.
     function saveItemFormulas(formulas){
         let text = JSON.stringify(formulas);
-        let stored = writeItemFormulas(text);
         itemFormulas = formulas;
-        if (stored === true){
-            itemFormulasRaw = text;
-        } else {
-            try {
-                itemFormulasRaw = localStorage.getItem(itemFormulasKey);
-            } catch (error) {
-                // Unreadable: currentItemFormulas() keeps this page's copy anyway.
-            }
-        }
-        return stored;
+        itemFormulasRaw = text;
+        saveSetting(itemFormulasKey, text, 'formula');
     }
 
-    function writeItemFormulas(text){
+    function readStored(key){
         try {
-            localStorage.setItem(itemFormulasKey, text);
-            return true;
+            return localStorage.getItem(key);
         } catch (error) {
-            if (!isStorageFull(error)){
-                console.error('[TornMarketFiller] The browser would not store item formulas:', error);
-                return 'refused';
-            }
+            return null;
         }
-        // Full: the stored copy of the item categories can be fetched again, so it makes room.
+    }
+
+    function writeStored(key, text){
         try {
-            localStorage.removeItem(itemCategoryCacheKey);
-            localStorage.setItem(itemFormulasKey, text);
+            localStorage.setItem(key, text);
             return true;
         } catch (error) {
-            console.error('[TornMarketFiller] No room left to store item formulas:', error);
             return isStorageFull(error) ? 'full' : 'refused';
         }
     }
 
     function isStorageFull(error){
         return error != null && (error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error.code === 22 || error.code === 1014);
+    }
+
+    function readSetting(key){
+        const stored = readStored(key);
+        const kept = overflow.get(key);
+        return kept != null && kept.replaces === stored ? kept.text : stored;
+    }
+
+    // Counts on this page straight away, wherever it ends up being kept. `what` names it in the
+    // note shown when no storage would take it; without a name that goes unsaid.
+    async function saveSetting(key, value, what = null){
+        const text = String(value);
+        const refusal = writeStored(key, text);
+        if (refusal === true){
+            dropOverflow(key);
+            return;
+        }
+        const entry = { key: key, text: text, replaces: readStored(key) };
+        const kept = Object.assign({ unsaved: true }, entry);
+        overflow.set(key, kept);
+        try {
+            await withOverflow('readwrite', function(store){ return store.put(entry); });
+            kept.unsaved = false;
+            announceOverflow();
+            return;
+        } catch (error) {
+            console.warn('[TornMarketFiller] IndexedDB would not keep a setting either:', error);
+        }
+        if (overflow.get(key) !== kept){
+            return;
+        }
+        // The stored copy of the item categories can be fetched again, so it makes room.
+        if (refusal === 'full'){
+            removeStored(itemCategoryCacheKey);
+            if (writeStored(key, text) === true){
+                overflow.delete(key);
+                return;
+            }
+        }
+        if (what != null){
+            showToast('This ' + what + ' works on this page only: your browser ' +
+                (refusal === 'full' ? 'has no room left to save it for torn.com' : 'would not save it') + ', so it is gone after a refresh.', 9000);
+        }
+    }
+
+    function removeSetting(key){
+        removeStored(key);
+        dropOverflow(key);
+    }
+
+    function removeStored(key){
+        try {
+            localStorage.removeItem(key);
+        } catch (error) {
+            // Blocked, so there is nothing stored to remove.
+        }
+    }
+
+    function dropOverflow(key){
+        if (overflow.delete(key)){
+            withOverflow('readwrite', function(store){ return store.delete(key); }).then(announceOverflow, function(){});
+        }
+    }
+
+    function announceOverflow(){
+        if (overflowChannel != null){
+            overflowChannel.postMessage('changed');
+        }
+    }
+
+    async function loadOverflow(){
+        try {
+            const entries = await withOverflow('readonly', function(store){ return store.getAll(); });
+            const loaded = new Map((entries ?? []).map(function(entry){ return [entry.key, entry]; }));
+            // What this page is still saving, or could not save, is newer than what was read.
+            overflow.forEach(function(kept, key){
+                if (kept.unsaved){
+                    loaded.set(key, kept);
+                }
+            });
+            overflow = loaded;
+        } catch (error) {
+            // No IndexedDB here, so localStorage is all there is.
+        }
+    }
+
+    // Runs one request and gives back its result once it is safely stored.
+    async function withOverflow(mode, makeRequest){
+        const db = await openOverflow(mode === 'readwrite');
+        if (db == null){
+            return null;
+        }
+        try {
+            return await new Promise(function(resolve, reject){
+                const transaction = db.transaction(overflowStoreName, mode);
+                const request = makeRequest(transaction.objectStore(overflowStoreName));
+                transaction.oncomplete = function(){ resolve(request.result); };
+                transaction.onabort = function(){ reject(transaction.error); };
+            });
+        } finally {
+            db.close();
+        }
+    }
+
+    // Reading does not create the database, so a player whose localStorage has room never gets one.
+    function openOverflow(create){
+        return new Promise(function(resolve, reject){
+            const opening = indexedDB.open(overflowDbName, 1);
+            let missing = false;
+            opening.onupgradeneeded = function(){
+                if (create){
+                    opening.result.createObjectStore(overflowStoreName, { keyPath: 'key' });
+                } else {
+                    missing = true;
+                    opening.transaction.abort();
+                }
+            };
+            opening.onsuccess = function(){ resolve(opening.result); };
+            opening.onerror = function(event){
+                event.preventDefault();
+                if (missing){
+                    resolve(null);
+                } else {
+                    reject(opening.error);
+                }
+            };
+        });
     }
 
     function itemFormulaOf(itemId){
@@ -2497,15 +2632,9 @@
         }
     }
 
-    // Where the prices popup sits is only a nicety: a browser with no room left to store it for
-    // torn.com must not stop Fill, so it is then kept for this page only.
     function storePopupOffset(){
-        try {
-            localStorage.setItem("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
-            localStorage.setItem("silmaril-torn-market-filler-popup-offset-y", popupOffsetY);
-        } catch (error) {
-            // Kept in popupOffsetX/Y for this page.
-        }
+        saveSetting("silmaril-torn-market-filler-popup-offset-x", popupOffsetX);
+        saveSetting("silmaril-torn-market-filler-popup-offset-y", popupOffsetY);
     }
 
     // showPopup=false is the auto-fill path: no prices popup, no input changes on
@@ -2792,7 +2921,7 @@
 
     function loadFavourites(){
         try {
-            let stored = JSON.parse(localStorage.getItem(favouritesStorageKey) ?? "[]");
+            let stored = JSON.parse(readSetting(favouritesStorageKey) ?? "[]");
             return new Set(Array.isArray(stored) ? stored : []);
         } catch (error) {
             console.error("[TornMarketFiller] Failed to load favourites:", error);
@@ -2801,12 +2930,12 @@
     }
 
     function saveFavourites(){
-        localStorage.setItem(favouritesStorageKey, JSON.stringify([...favourites]));
+        saveSetting(favouritesStorageKey, JSON.stringify([...favourites]), 'change');
     }
 
     function loadExcluded(){
         try {
-            let stored = JSON.parse(localStorage.getItem(excludedStorageKey) ?? "[]");
+            let stored = JSON.parse(readSetting(excludedStorageKey) ?? "[]");
             return new Set(Array.isArray(stored) ? stored : []);
         } catch (error) {
             console.error("[TornMarketFiller] Failed to load excluded items:", error);
@@ -2815,7 +2944,7 @@
     }
 
     function saveExcluded(){
-        localStorage.setItem(excludedStorageKey, JSON.stringify([...excluded]));
+        saveSetting(excludedStorageKey, JSON.stringify([...excluded]), 'change');
     }
 
     function getItemState(itemId){
@@ -2860,7 +2989,7 @@
 
     function loadFillAllState(){
         try {
-            let raw = localStorage.getItem(fillAllStateKey);
+            let raw = readSetting(fillAllStateKey);
             if (!raw) {
                 return null;
             }
@@ -2875,7 +3004,7 @@
     }
 
     function saveFillAllState(){
-        localStorage.setItem(fillAllStateKey, JSON.stringify(fillAllState));
+        saveSetting(fillAllStateKey, JSON.stringify(fillAllState));
     }
 
     function setBarLeftTop(bar, left, top){
@@ -3266,7 +3395,7 @@
 
     function loadCategoryDeltas(){
         try {
-            let parsed = JSON.parse(localStorage.getItem(categoryDeltasKey) ?? "{}");
+            let parsed = JSON.parse(readSetting(categoryDeltasKey) ?? "{}");
             return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
         } catch (error) {
             console.error("[TornMarketFiller] Failed to load category deltas:", error);
@@ -3275,12 +3404,12 @@
     }
 
     function saveCategoryDeltas(){
-        localStorage.setItem(categoryDeltasKey, JSON.stringify(categoryDeltas));
+        saveSetting(categoryDeltasKey, JSON.stringify(categoryDeltas), 'change');
     }
 
     function loadCategoryQuantities(){
         try {
-            let parsed = JSON.parse(localStorage.getItem(categoryQuantitiesKey) ?? "{}");
+            let parsed = JSON.parse(readSetting(categoryQuantitiesKey) ?? "{}");
             return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
         } catch (error) {
             console.error("[TornMarketFiller] Failed to load category quantities:", error);
@@ -3289,7 +3418,7 @@
     }
 
     function saveCategoryQuantities(){
-        localStorage.setItem(categoryQuantitiesKey, JSON.stringify(categoryQuantities));
+        saveSetting(categoryQuantitiesKey, JSON.stringify(categoryQuantities), 'change');
     }
 
     function loadItemCategoryCache(){
@@ -3359,8 +3488,8 @@
     let analyticsTab = 'overview';
     let analyticsOpenSeq = 0;      // bumps on every open, so a slow read for an earlier row is dropped
     // The Listings tab's source filter ('all', 'm', 'b') and ladder order ('keep', 'listed').
-    let analyticsFilter = ['all', 'm', 'b'].indexOf(localStorage.getItem(analyticsFilterKey)) !== -1 ? localStorage.getItem(analyticsFilterKey) : 'all';
-    let analyticsOrder = localStorage.getItem(analyticsOrderKey) === 'listed' ? 'listed' : 'keep';
+    let analyticsFilter = ['all', 'm', 'b'].indexOf(readSetting(analyticsFilterKey)) !== -1 ? readSetting(analyticsFilterKey) : 'all';
+    let analyticsOrder = readSetting(analyticsOrderKey) === 'listed' ? 'listed' : 'keep';
 
     // What a sale at this price leaves the seller: the item market takes its fee, a bazaar nothing.
     function keptAfterSale(price, src){
@@ -3467,10 +3596,10 @@
             if (option != null && panel.contains(option)){
                 if (option.dataset.anaFilter != null){
                     analyticsFilter = option.dataset.anaFilter;
-                    localStorage.setItem(analyticsFilterKey, analyticsFilter);
+                    saveSetting(analyticsFilterKey, analyticsFilter);
                 } else if (option.dataset.anaOrder != null){
                     analyticsOrder = option.dataset.anaOrder;
-                    localStorage.setItem(analyticsOrderKey, analyticsOrder);
+                    saveSetting(analyticsOrderKey, analyticsOrder);
                 }
                 renderAnalytics();
                 return;
@@ -3509,7 +3638,7 @@
 
     function loadAnalyticsPosition(){
         try {
-            let parsed = JSON.parse(localStorage.getItem(analyticsPosKey) ?? 'null');
+            let parsed = JSON.parse(readSetting(analyticsPosKey) ?? 'null');
             return parsed != null && typeof parsed.left === 'number' && typeof parsed.top === 'number' ? parsed : null;
         } catch (error) {
             return null;
@@ -3564,7 +3693,7 @@
                 return;
             }
             dragging = null;
-            localStorage.setItem(analyticsPosKey, JSON.stringify({ left: panel.offsetLeft, top: panel.offsetTop }));
+            saveSetting(analyticsPosKey, JSON.stringify({ left: panel.offsetLeft, top: panel.offsetTop }));
         };
         head.addEventListener('mousedown', start);
         head.addEventListener('touchstart', start, { passive: true });
@@ -4284,12 +4413,7 @@
     }
 
     function maybeShowChangelog(){
-        let lastSeen;
-        try {
-            lastSeen = localStorage.getItem(lastSeenVersionKey);
-        } catch (error) {
-            return;
-        }
+        let lastSeen = readSetting(lastSeenVersionKey);
         if (lastSeen === SCRIPT_VERSION){
             return;
         }
@@ -4312,11 +4436,7 @@
     }
 
     function rememberChangelogSeen(){
-        try {
-            localStorage.setItem(lastSeenVersionKey, SCRIPT_VERSION);
-        } catch (error) {
-            // A blocked localStorage only means the popup returns on the next page load.
-        }
+        saveSetting(lastSeenVersionKey, SCRIPT_VERSION);
     }
 
     // Entries are literals defined in this file, so their inline markup is intentional.
@@ -4394,7 +4514,7 @@
     let settingsHelp = { field: null, lastPrice: null, lastQuantity: null, wizardTarget: null, answers: null, tried: null, tab: 1, data: null, loading: false, seq: 0 };
 
     function isLiveCheckOn(){
-        return localStorage.getItem(liveCheckStorageKey) !== '0';
+        return readSetting(liveCheckStorageKey) !== '0';
     }
 
     function cheatsheetTabs(){
@@ -5189,7 +5309,7 @@
             renderWizard(overlay);
         });
         overlay.querySelector('.tmf-help-switch').addEventListener('click', function(){
-            localStorage.setItem(liveCheckStorageKey, isLiveCheckOn() ? '0' : '1');
+            saveSetting(liveCheckStorageKey, isLiveCheckOn() ? '0' : '1');
             renderLiveCheck(overlay);
             renderCheatsheetTried(overlay);
         });
@@ -5225,7 +5345,7 @@
         });
         let sheet = overlay.querySelector('.tmf-sheet');
         sheet.addEventListener('toggle', function(){
-            localStorage.setItem(cheatsheetOpenStorageKey, sheet.open ? '1' : '0');
+            saveSetting(cheatsheetOpenStorageKey, sheet.open ? '1' : '0');
         });
         overlay.querySelector('.tmf-sheet-tabs').addEventListener('click', function(event){
             let button = event.target.closest('button[data-tab]');
@@ -5233,7 +5353,7 @@
                 return;
             }
             settingsHelp.tab = parseInt(button.dataset.tab, 10);
-            localStorage.setItem(cheatsheetTabStorageKey, String(settingsHelp.tab));
+            saveSetting(cheatsheetTabStorageKey, String(settingsHelp.tab));
             renderCheatsheet(overlay);
         });
         overlay.querySelector('.tmf-sheet-rows').addEventListener('click', function(event){
@@ -5260,9 +5380,9 @@
         settingsHelp.loading = liveCheckSession != null;
         settingsHelp.seq++;
         closeWizard(overlay);
-        let tab = parseInt(localStorage.getItem(cheatsheetTabStorageKey) ?? '1', 10);
+        let tab = parseInt(readSetting(cheatsheetTabStorageKey) ?? '1', 10);
         settingsHelp.tab = Number.isInteger(tab) && tab >= 0 && tab < cheatsheetTabs().length ? tab : 1;
-        overlay.querySelector('.tmf-sheet').open = localStorage.getItem(cheatsheetOpenStorageKey) === '1';
+        overlay.querySelector('.tmf-sheet').open = readSetting(cheatsheetOpenStorageKey) === '1';
     }
 
     // Once the fields hold their values: draw everything, then price it on the last item.
@@ -5643,7 +5763,7 @@
         let shown = {};
         overlay.querySelectorAll('.tmf-modal-show').forEach(function(box){ shown[box.dataset.show] = box.checked; });
         display = shown;
-        localStorage.setItem(displayKey, JSON.stringify(display));
+        saveSetting(displayKey, JSON.stringify(display), 'change');
         applyDisplay();
         if (!shows('fillall') && autoFillActive){
             stopAutoFill();
@@ -5651,11 +5771,11 @@
         let deltaVal = overlay.querySelector('.tmf-modal-delta').value.trim();
         if (deltaVal !== ''){
             priceDeltaRaw = deltaVal;
-            localStorage.setItem("silmaril-torn-market-filler-price-delta", priceDeltaRaw);
+            saveSetting("silmaril-torn-market-filler-price-delta", priceDeltaRaw, 'change');
         }
         let qtyVal = overlay.querySelector('.tmf-modal-qty').value.trim();
         quantityModeRaw = qtyVal === '' ? 'max' : qtyVal;
-        localStorage.setItem("silmaril-torn-market-filler-quantity-mode", quantityModeRaw);
+        saveSetting("silmaril-torn-market-filler-quantity-mode", quantityModeRaw, 'change');
         let keyVal = overlay.querySelector('.tmf-modal-apikey').value.trim();
         if (keyVal.length === 16){
             setApiKey(keyVal);
@@ -5663,7 +5783,7 @@
             setApiKey('');
         }
         showPricesPopup = overlay.querySelector('.tmf-modal-popup').checked;
-        localStorage.setItem('silmaril-torn-market-filler-show-prices-popup', showPricesPopup ? '1' : '0');
+        saveSetting('silmaril-torn-market-filler-show-prices-popup', showPricesPopup ? '1' : '0', 'change');
         let map = {};
         let quantityMap = {};
         overlay.querySelectorAll('.tmf-modal-cat-row').forEach(function(row){
